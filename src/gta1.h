@@ -190,7 +190,7 @@ namespace gta1
     bool GuardTurretDelete();                      // Absturz beim Zerstören eines Fahrzeugs ohne Turm-Objekt verhindern
     bool EnableAllCharacters();    // Hauptmenü: Frauen auch in nicht-englischen Sprachversionen wählbar
     bool EnableQuickRetry();       // nach "MISSION FEHLGESCHLAGEN" Skriptpausen bis zum Neuaufbau verkürzen
-    bool EnableSteadyCamera();     // Kamera folgt enger statt zu schwimmen (Patch aus GTAforums: shl 5 -> shl 2)
+    bool EnableSteadyCamera();     // custom smooth follow with look-ahead in vehicles instead of the game's swaying one
 
     // Ereignisse aus dem Missionsskript (Spiel-Thread): Ansage mit Textnummer, geschaffte Mission (bei Telefonmissionen,
     // sobald das Skript die Telefongruppe wieder einschaltet - in San Andreas also am Ende einer ganzen Kette)

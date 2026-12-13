@@ -144,9 +144,6 @@ namespace gta1
         // Classics: kein ViewRect, die Kameraführung rechnet den Sichtbereich selbst aus und holt direkt davor
         // die Kamera (call CameraGet) - dort hängen wir uns stattdessen ein
         uintptr_t CameraGet = 0, CameraGetCall = 0;
-        // Kameraführung: "lea eax,[eax+eax*4] / shl eax,5 / cdq" berechnet, wie weit sich die Figur vom
-        // Bildmittelpunkt entfernen darf, bevor die Kamera nachzieht (Abstand * 160 / Tempo)
-        uintptr_t SteadyCamera[2] = {};
 
         uintptr_t ReadInput = 0;      // liefert das Eingabepaket des lokalen Spielers
         uintptr_t ReadInputCall = 0;  // call ReadInput in der Hauptschleife
@@ -367,7 +364,6 @@ namespace gta1
         // schreibt den Bildmittelpunkt in die Kamera und berechnet daraus in ViewRect den Sichtbereich für die
         // Spiellogik (0x6575CC). Zeichnen und Ton lesen danach die Kamera (0x42B780/0x42B7E0).
         a.Camera = 0x6575E0; a.ViewRect = 0x42BB40; a.ViewRectCall = 0x42BB0B;
-        a.SteadyCamera[0] = 0x42B9F2; a.SteadyCamera[1] = 0x42C761;
         a.ReadInput = 0x4365E0; a.ReadInputCall = 0x45CFD3;
         a.InSteer = 0x600A80; a.InGas = 0x6008FC; a.InBrake = 0x600A18; a.InJump = 0x600900;
         a.InFire = 0x6008F8; a.InHorn = 0x600A1C; a.InWeaponNext = 0x600A48; a.InWeaponPrev = 0x600A84;
@@ -486,7 +482,6 @@ namespace gta1
         a.PlayerPedId = 0x80CF2A; a.PlayerCharacter = 0x80D0C4;
         // Kameraführung endet wie in 1.0.0.1 mit ViewRect(player); Sichtbereich dort als (h + 0x180) * 160 / zoom
         a.Camera = 0x80CF40; a.ViewRect = 0x450BC0; a.ViewRectCall = 0x450B87;
-        a.SteadyCamera[0] = 0x451581;
         // Objekte wie in 1.0.0.1 (130 Byte); Anzünden in 0x465FEF, Sprite der Figuren in 0x467FE0
         a.ObjectCreate = 0x40222F; a.ObjectDelete = 0x401924; a.Objects = 0x75CDC0; a.ActiveObjects = 0x7CBF18;
         a.ObjInfo = 0x7E22B8;         // 0x467910
@@ -567,7 +562,6 @@ namespace gta1
         a.PedStruct = 0x7E3F78; a.PedAngle = 0x7E4011; a.PedRemap = 0x7E3FD0; a.PedDrawRemap = 0x7E400B;
         a.PlayerPedId = 0x80EB32; a.PlayerCharacter = 0x80ECCC;
         a.Camera = 0x80EB48; a.ViewRect = 0x450F80; a.ViewRectCall = 0x450F47;
-        a.SteadyCamera[0] = 0x451941;
         a.ObjectCreate = 0x402275; a.ObjectDelete = 0x401924; a.Objects = 0x75E9C8; a.ActiveObjects = 0x7CDB20;
         a.ObjInfo = 0x7E3EC0;
         a.PedSprite = 0x4687F0;
@@ -669,7 +663,6 @@ namespace gta1
         a.BurnDamage = 0x45D088;
         // Kameraführung 0x43B910, Kamera wie in 1.0.0.1 aufgebaut (Sichtbereich wieder 0x14 davor)
         a.Camera = 0x74F160; a.CameraGet = 0x4644E0; a.CameraGetCall = 0x43BB33;
-        a.SteadyCamera[0] = 0x43B9EC; a.SteadyCamera[1] = 0x43C87F;
         a.ReadInput = 0x432E00; a.ReadInputCall = 0x414923;
         // Tastenzustände aus dem Druck-Handler 0x4331F0 (gleiche Reihenfolge und Paketbits wie 1.0.0.1)
         a.InSteer = 0x513650; a.InGas = 0x5134D9; a.InBrake = 0x5135F0; a.InJump = 0x5134DA;
@@ -821,6 +814,7 @@ namespace gta1
     static float s_heightBlend = 0;                    // Anteil der festen Kamera am Bild
     static float s_fixedHeight = 0, s_fixedZoom = 0;   // feste Kamera, läuft ihrem Ziel nach
     static float s_cameraFlight = 0;                   // Hubschrauber: 0..1 zur Kamera schneller Fahrt
+    static bool s_steady = false;                      // custom smooth follow instead of the game's
     // Hubschrauber: das Fahrzeug, das der Mod selbst bewegt und zeichnet. Für das Zeichnen des Spiels liegt es
     // zwischen Kameraführung und Bild weit weg (x in s_hiddenX gemerkt), sonst überall da, wo es ist.
     static int s_modCar = -1;
@@ -957,6 +951,63 @@ namespace gta1
         return true;
     }
 
+    // steady camera: the game cam follow accelerates its look-ahead by integer +/- 4 per tick toward the target and
+    // clamps it to a box around the player without clearing the velocity, which makes it sway.
+    // Instead: view centre = player + look-ahead from the smoothed velocity.
+    static void SteadyFollow(int player, CameraData& cam)
+    {
+        static LARGE_INTEGER s_last = {};
+        static bool s_have = false;
+        static float s_px = 0, s_py = 0, s_vx = 0, s_vy = 0, s_ox = 0, s_oy = 0;
+        LARGE_INTEGER now, freq;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&freq);
+        const float dt = s_last.QuadPart ? std::min((now.QuadPart - s_last.QuadPart) / (float)freq.QuadPart, 0.1f) : 0.0f;
+        s_last = now;
+
+        int type = -1;
+        const GtaPos* p = ControlledPos(player, type);
+        if (!p || type > 2 || cam.zoom <= 0)
+        {
+            s_have = false;
+            return;
+        }
+        const float px = p->x / 65536.0f, py = p->y / 65536.0f;
+        const float gx = cam.x - px, gy = cam.y - py; // offset the game chose
+        const float halfW = (cam.height + 0x180) * 160.0f / cam.zoom, halfH = halfW * 0.75f;
+        if (!s_have || std::abs(px - s_px) > 256 || std::abs(py - s_py) > 256) // level start or teleport
+        {
+            s_have = true;
+            s_vx = s_vy = 0;
+            s_ox = gx;
+            s_oy = gy;
+        }
+        else if (dt > 0.001f)
+        {
+            const float a = 1.0f - std::exp(-dt / 0.2f);
+            s_vx += ((px - s_px) / dt - s_vx) * a;
+            s_vy += ((py - s_py) / dt - s_vy) * a;
+        }
+        s_px = px;
+        s_py = py;
+        // far from the player the game is deliberately showing something else: follow it and glide back from there
+        if (std::abs(gx) > 1.25f * halfW || std::abs(gy) > 1.25f * halfH)
+        {
+            s_ox = gx;
+            s_oy = gy;
+            return;
+        }
+        // in vehicles half a second ahead, at most 40 % of half the view (on foot: centred)
+        const float lead = type == 2 ? 0.0f : 0.5f;
+        const float tx = std::clamp(s_vx * lead, -0.4f * halfW, 0.4f * halfW);
+        const float ty = std::clamp(s_vy * lead, -0.4f * halfH, 0.4f * halfH);
+        const float b = 1.0f - std::exp(-dt / 0.35f);
+        s_ox += (tx - s_ox) * b;
+        s_oy += (ty - s_oy) * b;
+        cam.x = std::clamp((int)std::lround(px + s_ox), 0, 0x3FFF);
+        cam.y = std::clamp((int)std::lround(py + s_oy), 0, 0x3FFF);
+    }
+
     // Zwischen Kameraführung und Sichtbereich: feste Kamerahöhe einstellen und Versatz der Kamerasteuerung
     // aufschlagen. Die Glättung des Spiels rechnet mit dem Mittelpunkt ohne unseren Versatz weiter, der
     // Sichtbereich passt zum Bild.
@@ -976,6 +1027,8 @@ namespace gta1
                 cam.zoom = std::max(1, (int)std::lround(cam.zoom * std::pow(std::min(cam.zoom, 90) / (float)cam.zoom, t)));
                 cam.focal = cam.baseW * cam.zoom / 320;
             }
+            if (s_steady)
+                SteadyFollow(player, cam);
         }
         if (s_cameraFilter && player == *reinterpret_cast<int*>(A.LocalPlayer))
         {
@@ -5839,19 +5892,9 @@ namespace gta1
 
     bool EnableSteadyCamera()
     {
-        // lea eax,[eax+eax*4] / shl eax,5 / cdq  ->  shl eax,2: die Figur darf nur ein Achtel so weit aus der
-        // Bildmitte, bevor die Kamera nachzieht. Mit dem Hex-Editor schon gepatchte Stellen gelten als erledigt.
-        static const uint8_t original[] = { 0x8D, 0x04, 0x80, 0xC1, 0xE0, 0x05, 0x99 };
-        static const uint8_t steady[] = { 0x8D, 0x04, 0x80, 0xC1, 0xE0, 0x02, 0x99 };
-        if (!s_supported || !A.SteadyCamera[0])
+        if (!s_supported || !A.Camera || !A.PlayerCtrl || !HaveViewRect() || !HookViewRect())
             return false;
-        for (uintptr_t site : A.SteadyCamera)
-            if (site && !hooks::BytesMatch(site, original, sizeof(original)) && !hooks::BytesMatch(site, steady, sizeof(steady)))
-                return false;
-        bool ok = true;
-        for (uintptr_t site : A.SteadyCamera)
-            if (site && hooks::BytesMatch(site, original, sizeof(original)))
-                ok &= hooks::WriteMemory(reinterpret_cast<void*>(site + 5), &steady[5], 1);
-        return ok;
+        s_steady = true;
+        return true;
     }
 }
