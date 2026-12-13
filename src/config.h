@@ -46,6 +46,8 @@ struct Config
     int  cameraRangeVehicle  = 60;
     int  cameraDeadZone      = 40;   // Prozent: innerer Bereich, in dem die Maus nichts verschiebt
     bool cameraSteady        = true; // Kamera folgt enger (Patch aus GTAforums)
+    bool smoothFrames        = true; // draw in-between frames between game steps
+    int  maxFps              = 0;    // frame rate limit for smooth motion, 0 = screen refresh rate
     int  tilt                = 0;    // Kippkamera wie in Chinatown Wars: 0 aus, 1 im Fahrzeug, 2 immer
     int  tiltAngle           = 35;   // Neigung in Grad
     bool tiltRotate          = true; // im Fahrzeug dreht sich das Bild mit (Fahrtrichtung oben)

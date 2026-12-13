@@ -158,6 +158,10 @@ namespace text
         PoiFrenzy,
         PoiPrize,
         OptDriveBy,
+        OptSmoothFrames,
+        OptMaxFps,
+        FpsScreen,
+        FpsGame,
         Count
     };
 

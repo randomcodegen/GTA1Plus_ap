@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <unordered_map>
+#include <string>
 #include <vector>
 
 namespace gta1
@@ -111,6 +112,23 @@ namespace gta1
 
         uintptr_t RenderFrame = 0;    // zeichnet Welt und HUD
         uintptr_t RenderCall = 0;     // call RenderFrame in der Hauptschleife, nach der Simulation
+        // Frame timing: FrameWait(3) in the main loop (FrameWaitCall) waits until the game's 70 Hz timer has raised
+        // TickCounter three times, then resets it to 0: 23.3 frames/s, one simulation step per frame.
+        // It only waits while TimerOn (byte) and TimerRunning (int) are set.
+        uintptr_t FrameWait = 0, FrameWaitCall = 0, TickCounter = 0, TimerOn = 0, TimerRunning = 0;
+        // In-between frames: the sprites the renderer draws sit per level 0..5 in SpriteLists as pointers to their
+        // position records (x, y, z 16.16, +0x16 angle 0..1023). SpriteWalk(list, callback) walks one list, valid only
+        // while SpritesOn (int). CamTables and CamGlobals build the draw tables from the camera of the shown player
+        // (ViewPlayer), Flip swaps pages. Normal play: FadeCount (int) 0 and RenderMode (int) 0.
+        uintptr_t SpriteLists = 0, SpriteWalk = 0, SpritesOn = 0, CamTables = 0, CamGlobals = 0, ViewPlayer = 0;
+        uintptr_t Flip = 0, FadeCount = 0, RenderMode = 0;
+        // SpriteClear empties the sprite lists (each step does, RenderFrame fills them)
+        uintptr_t SpriteClear = 0;
+        // Immediate of "push 1" (waitVRT) in the game's flip: MGL waits for a vertical blank, which cnc-ddraw fakes at
+        // the 60 Hz of the game's display mode
+        uintptr_t FlipWaitVRT = 0;
+        // Arrows the HUD draws at world positions (mission arrow etc.), same record layout as sprites
+        uintptr_t HudSprites[3] = {};
         uintptr_t PedFire = 0;        // Fußgänger feuert, die Waffen lesen die Richtung aus Ped+0x99
         uintptr_t PedFireCall = 0;
         uintptr_t PedStruct = 0;      // Beginn der Fußgänger-Struktur
@@ -335,6 +353,13 @@ namespace gta1
         a.VehicleFire = 0x465730; a.VehicleFireCall = 0x4654EC;
         a.ArrowMainOn = 0x677F0C; a.ArrowMain = 0x678418; a.ArrowRedOn = 0x678400; a.ArrowRed = 0x678DD8;
         a.RenderFrame = 0x42EFE0; a.RenderCall = 0x45D057;
+        a.FrameWait = 0x472AA0; a.FrameWaitCall = 0x45CFF4; a.TickCounter = 0x6794AC;   // timer setup 0x472A10
+        a.TimerOn = 0x655034; a.TimerRunning = 0x4C1A44;
+        a.SpriteLists = 0x6008D8; a.SpriteWalk = 0x434350; a.SpritesOn = 0x6552B0;      // draw 0x4356F0
+        a.CamTables = 0x42B7E0; a.CamGlobals = 0x42B780; a.ViewPlayer = 0x657C50;
+        a.Flip = 0x42F890; a.FadeCount = 0x5F3A84; a.RenderMode = 0x5F3A8C;
+        a.SpriteClear = 0x434270; a.FlipWaitVRT = 0x42F8DD;
+        a.HudSprites[0] = 0x678448; a.HudSprites[1] = 0x678330; a.HudSprites[2] = 0x678398;   // HUD 0x46DBB0
         a.PedFire = 0x4470B0; a.PedFireCall = 0x451AA5;
         a.PedStruct = 0x600C48; a.PedAngle = 0x600CE1; a.PedRemap = 0x600CA0; a.PedDrawRemap = 0x600CDB;
         a.PedSprite = 0x442790; a.BurnDamage = 0x451AF7;
@@ -1164,6 +1189,238 @@ namespace gta1
         }
     }
 
+    // in-between frames: the game simulates and draws 23.3 times per second.
+    // While it waits for the next step we draw extra frames with sprites and 
+    // camera blended between the last two steps, then put back sprite positions, camera,
+    // sprite lists and the HUD's own counters, so the extra drawing changes nothing in the game.
+    static bool s_smooth = false, s_waitHooked = false;
+    static int s_maxFps = 0;   // frame rate limit, 0 = screen refresh rate
+    static int s_waitTicks = 0;   // deferred FrameWait from the main loop
+    static bool s_capture = false; // record the sprites of the next real frame
+    static bool s_between = false; // an in-between frame is being drawn
+    struct SpritePos { int32_t* rec; int32_t x, y, z; int16_t angle; };
+    static std::vector<SpritePos> s_prevSprites;   // sprites of the last real frame, positions as drawn
+    static std::vector<std::pair<SpritePos, SpritePos>> s_blend;   // per in-between frame: (before, live)
+    static CameraData s_prevCam = {};
+    static bool s_havePrev = false;
+    static unsigned s_prevLevel = 0;
+    static LARGE_INTEGER s_frameStart = {};
+
+    // the exe's writable section (.data plus .bss): cars, characters and objects live in fixed arrays there
+    // records elsewhere may be freed between steps, so they are never blended
+    static uint8_t* s_dataLo = nullptr;
+    static size_t s_dataSize = 0;
+    static bool GameData()
+    {
+        if (s_dataLo)
+            return true;
+        auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+        const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec)
+        {
+            uint8_t* lo = base + sec->VirtualAddress;
+            if ((sec->Characteristics & IMAGE_SCN_MEM_WRITE) && A.Camera >= reinterpret_cast<uintptr_t>(lo) &&
+                A.Camera < reinterpret_cast<uintptr_t>(lo) + sec->Misc.VirtualSize)
+            {
+                s_dataLo = lo;
+                s_dataSize = sec->Misc.VirtualSize;
+                LOG("In-between frames: game memory %08X, %u KB", (unsigned)reinterpret_cast<uintptr_t>(lo), (unsigned)(s_dataSize / 1024));
+                return true;
+            }
+        }
+        LOG("In-between frames: game memory not found");
+        s_smooth = false;
+        return false;
+    }
+
+    static int16_t& SpriteAngle(int32_t* rec) { return *reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(rec) + 0x16); }
+
+    // the renderer fills the sprite lists itself (from the visible grid cells),
+    // flip without the 60 Hz vertical-blank wait while in-between frames run, with it everywhere else
+    static bool s_flipNoWait = false;
+    static void SetFlipNoWait(bool on)
+    {
+        if (on == s_flipNoWait || !A.FlipWaitVRT)
+            return;
+        const uint8_t wait = on ? 0 : 1;
+        if (hooks::WriteMemory(reinterpret_cast<void*>(A.FlipWaitVRT), &wait, 1))
+            s_flipNoWait = on;
+    }
+
+    static void __cdecl CollectSprite(int32_t* rec)
+    {
+        const auto* b = reinterpret_cast<const uint8_t*>(rec);
+        if (b >= s_dataLo && b + 0x18 <= s_dataLo + s_dataSize)
+            s_prevSprites.push_back({ rec, rec[0], rec[1], rec[2], SpriteAngle(rec) });
+    }
+
+    static void CollectSprites()
+    {
+        s_prevSprites.clear();
+        for (uintptr_t hud : A.HudSprites)
+            if (hud)
+                CollectSprite(reinterpret_cast<int32_t*>(hud));
+        if (!*reinterpret_cast<int32_t*>(A.SpritesOn))
+            return;
+        for (int level = 0; level < 6; ++level)   // entry 6 is a scratch value of the sprite drawing, not a list
+            if (const int32_t list = reinterpret_cast<const int32_t*>(A.SpriteLists)[level]; list >= 0x10000)
+                reinterpret_cast<void(__cdecl*)(int32_t, void(__cdecl*)(int32_t*))>(A.SpriteWalk)(list, &CollectSprite);
+    }
+
+    static int32_t Lerp(int32_t a, int32_t b, float t) { return a + static_cast<int32_t>(std::lround((double)(b - a) * t)); }
+
+    static void DrawBetween(float t, int view)
+    {
+        // all live values first, then write
+        constexpr int32_t kJump = 2 << 22;   // over two blocks per step: teleported, not moved
+        s_blend.clear();
+        for (const SpritePos& p : s_prevSprites)
+        {
+            int32_t* r = p.rec;
+            const SpritePos c = { r, r[0], r[1], r[2], SpriteAngle(r) };
+            if (std::abs(c.x - p.x) <= kJump && std::abs(c.y - p.y) <= kJump && std::abs(c.z - p.z) <= kJump)
+                s_blend.emplace_back(p, c);
+        }
+        for (const auto& [p, c] : s_blend)
+        {
+            c.rec[0] = Lerp(p.x, c.x, t);
+            c.rec[1] = Lerp(p.y, c.y, t);
+            c.rec[2] = Lerp(p.z, c.z, t);
+            if (c.angle >= 0 && c.angle < 1024 && p.angle >= 0 && p.angle < 1024)
+            {
+                const int d = ((c.angle - p.angle + 512) & 0x3FF) - 512;   // shortest way round
+                SpriteAngle(c.rec) = static_cast<int16_t>((p.angle + (int)std::lround(d * t)) & 0x3FF);
+            }
+        }
+        CameraData& cam = CameraOf(view);
+        const CameraData cur = cam;
+        if (std::abs(cur.x - s_prevCam.x) < 1024 && std::abs(cur.y - s_prevCam.y) < 1024)
+        {
+            cam.x = Lerp(s_prevCam.x, cur.x, t);
+            cam.y = Lerp(s_prevCam.y, cur.y, t);
+            cam.height = Lerp(s_prevCam.height, cur.height, t);
+            cam.zoom = std::max(1, Lerp(s_prevCam.zoom, cur.zoom, t));
+            cam.focal = std::max(1, Lerp(s_prevCam.focal, cur.focal, t));
+        }
+        reinterpret_cast<void(__cdecl*)()>(A.CamTables)();
+        reinterpret_cast<void(__cdecl*)()>(A.CamGlobals)();
+        HolesIn();
+        s_between = true;
+        reinterpret_cast<void(__cdecl*)()>(A.RenderFrame)();   // fills the sprite lists from the grid and draws
+        s_between = false;
+        HolesOut();
+
+        // back to the real game state:
+        // empty sprite lists for the real frame, live positions, camera and its tables
+        if (*reinterpret_cast<int32_t*>(A.SpritesOn))
+            reinterpret_cast<void(__cdecl*)()>(A.SpriteClear)();
+        for (const auto& [p, c] : s_blend)
+        {
+            c.rec[0] = c.x;
+            c.rec[1] = c.y;
+            c.rec[2] = c.z;
+            SpriteAngle(c.rec) = c.angle;
+        }
+        cam = cur;
+        reinterpret_cast<void(__cdecl*)()>(A.CamTables)();
+        reinterpret_cast<void(__cdecl*)()>(A.CamGlobals)();
+        reinterpret_cast<void(__cdecl*)()>(A.Flip)();
+    }
+
+    static double Seconds(LONGLONG ticks)
+    {
+        static LARGE_INTEGER freq = {};
+        if (!freq.QuadPart)
+            QueryPerformanceFrequency(&freq);
+        return (double)ticks / (double)freq.QuadPart;
+    }
+
+    // replaces the main loop's FrameWait, after simulation and camera:
+    // draw in-between frames until the next game tick
+    static void SmoothFrames(int ticks)
+    {
+        const int view = *reinterpret_cast<const int*>(A.ViewPlayer);
+        const bool can = s_smooth && InGame() && view >= 0 && view <= 3 && *reinterpret_cast<const int*>(A.RunState) == 1 &&
+                         *reinterpret_cast<const int*>(A.NumPlayers) <= 1 && *reinterpret_cast<const int*>(A.FadeCount) == 0 &&
+                         *reinterpret_cast<const int*>(A.RenderMode) == 0 && !s_savedCam.active &&
+                         *reinterpret_cast<const uint8_t*>(A.TimerOn) && *reinterpret_cast<const int*>(A.TimerRunning) &&
+                         GameData();
+        SetFlipNoWait(can);
+        if (can && s_havePrev && s_prevLevel == s_levelLoads && s_frameStart.QuadPart)
+        {
+            static double s_screen = 0, s_cost = 0.005;
+            if (!s_screen)
+            {
+                DEVMODEW dm = {};
+                dm.dmSize = sizeof(dm);
+                const DWORD hz = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) ? dm.dmDisplayFrequency : 0;
+                s_screen = 1.0 / (hz > 1 ? hz : 60);
+                LOG("In-between frames: display %u Hz", hz);
+            }
+            const double interval = s_maxFps > 0 ? 1.0 / s_maxFps : s_screen;
+            // while blending, steps follow an exact clock instead of the game's 70 Hz tick counter,
+            // so in-between frames land where they are planned:
+            // s_frameStart is the beat of this step
+            const double period = ticks / 70.0;
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            double el = Seconds(now.QuadPart - s_frameStart.QuadPart);
+            // as many frames as fit into one step, at k * period / (n + 1)
+            const int fit = static_cast<int>(period / (s_cost * 1.1)) - 1;
+            // frames per step at the limit, fractions carried over:
+            // 60 fps are 2 or 3 frames per step (2.57 on average)
+            static double s_carry = 0;
+            s_carry += period / interval;
+            const int frames = static_cast<int>(s_carry);
+            s_carry -= frames;
+            const int n = std::clamp(fit, 0, std::max(0, frames - 1));
+            for (int k = 1; k <= n; ++k)
+            {
+                const double at = k * period / (n + 1);
+                for (; el < at; el = Seconds(now.QuadPart - s_frameStart.QuadPart))
+                {
+                    YieldProcessor();
+                    QueryPerformanceCounter(&now);
+                }
+                if (el + s_cost > period)
+                    break;   // would delay the real frame
+                if (k < n && el >= (k + 1) * period / (n + 1))
+                    continue;   // late start: skip slots already gone instead of bunching frames
+                DrawBetween(static_cast<float>(el / period), view);
+                QueryPerformanceCounter(&now);
+                const double took = Seconds(now.QuadPart - s_frameStart.QuadPart) - el;
+                s_cost += (took - s_cost) * 0.1;   // plain average: a rare slow flip must not halve the frames
+                el += took;
+            }
+            for (; el < period; el = Seconds(now.QuadPart - s_frameStart.QuadPart))
+            {
+                YieldProcessor();
+                QueryPerformanceCounter(&now);
+            }
+            *reinterpret_cast<volatile int32_t*>(A.TickCounter) = 0;   // what FrameWait does at the beat
+            // next beat, unless the game fell behind by more than a step
+            const LONGLONG step = static_cast<LONGLONG>(period / Seconds(1));
+            s_frameStart.QuadPart = now.QuadPart - s_frameStart.QuadPart > 2 * step ? now.QuadPart : s_frameStart.QuadPart + step;
+            s_capture = true;
+            return;
+        }
+        reinterpret_cast<void(__cdecl*)(int)>(A.FrameWait)(ticks);
+        QueryPerformanceCounter(&s_frameStart);
+        s_capture = can;   // RenderHook records sprites and camera of the real frame that follows now
+    }
+
+    // replaces FrameWait in the main loop: RenderHook does the waiting once the frame is ready
+    static void __cdecl FrameWaitHook(int ticks)
+    {
+        if (s_smooth)
+        {
+            s_waitTicks = ticks;
+            return;
+        }
+        reinterpret_cast<void(__cdecl*)(int)>(A.FrameWait)(ticks);
+    }
+
     static void __cdecl RenderHook()
     {
         RestoreTimerPatch();
@@ -1186,10 +1443,23 @@ namespace gta1
         logx::HeapCheck("Zeichnen: Anfang");
         if (s_preRender)
             s_preRender();
+        if (const int ticks = s_waitTicks)
+        {
+            s_waitTicks = 0;
+            SmoothFrames(ticks);
+        }
         HolesIn();
         logx::HeapCheck("Zeichnen: vor dem Spiel");
         reinterpret_cast<void(__cdecl*)()>(A.RenderFrame)();
         logx::HeapCheck("Zeichnen: nach dem Spiel");
+        s_havePrev = s_capture;
+        if (s_capture)
+        {
+            s_capture = false;
+            CollectSprites();
+            s_prevCam = CameraOf(*reinterpret_cast<const int*>(A.ViewPlayer));
+            s_prevLevel = s_levelLoads;
+        }
         HolesOut();
         ShowModCar();
         RestoreRenderCamera();
@@ -1236,7 +1506,22 @@ namespace gta1
         *angle = walk;
     }
 
-    static void DrawGameHud() { reinterpret_cast<void(__cdecl*)()>(A.HudDraw)(); }
+    static void DrawGameHud()
+    {
+        if (!s_between)
+        {
+            reinterpret_cast<void(__cdecl*)()>(A.HudDraw)();
+            return;
+        }
+        // The HUD advances its blink, cycle and message timers on every call: undo all it changed in game memory,
+        // so they keep the game's pace. The tick counter belongs to the timer thread.
+        static std::vector<uint8_t> save;
+        save.assign(s_dataLo, s_dataLo + s_dataSize);
+        reinterpret_cast<void(__cdecl*)()>(A.HudDraw)();
+        const size_t tick = A.TickCounter - reinterpret_cast<uintptr_t>(s_dataLo);
+        memcpy(s_dataLo, save.data(), tick);
+        memcpy(s_dataLo + tick + 4, save.data() + tick + 4, s_dataSize - tick - 4);
+    }
 
     static void __cdecl HudHook()
     {
@@ -1364,6 +1649,8 @@ namespace gta1
             LOG("Eingabe-Hook %s - keine Twin-Stick-/Controller-Steuerung im Level", A.ReadInputCall ? "fehlgeschlagen" : "für diese Version noch nicht verfügbar");
         if (!Redirect(A.RenderCall, 0xE8, A.RenderFrame, reinterpret_cast<void*>(&RenderHook)))
             LOG("Zeichen-Hook %s - kein Seitwärtslaufen und keine Portraitfarben", A.RenderCall ? "fehlgeschlagen" : "für diese Version noch nicht verfügbar");
+        else if (A.FrameWaitCall)
+            s_waitHooked = Redirect(A.FrameWaitCall, 0xE8, A.FrameWait, reinterpret_cast<void*>(&FrameWaitHook));
         if (A.PedFireCall && !Redirect(A.PedFireCall, 0xE8, A.PedFire, reinterpret_cast<void*>(&PedFireHook)))
             LOG("Schuss-Hook fehlgeschlagen - beim Seitwärtslaufen wird in Laufrichtung geschossen");
 
@@ -3712,6 +3999,15 @@ namespace gta1
     }
 
     void SetPreRenderCallback(void (*cb)()) { s_preRender = cb; }
+    bool SmoothFramesAvailable() { return s_waitHooked; }
+    bool FlipNoWait() { return s_flipNoWait; }
+    void OnPump()
+    {
+        if (s_flipNoWait && !InGame())
+            SetFlipNoWait(false);
+    }
+    void SetMaxFps(int fps) { s_maxFps = std::max(0, fps); }
+    void SetSmoothFrames(bool on) { s_smooth = on && s_waitHooked; }
     void SetPlayerFireAngle(int angle) { s_fireAngle = angle; }
 
     // Ende der Kameraführung (call ViewRect) einmal umbiegen; Kamerasteuerung, Kippkamera und Sichtoptionen teilen es

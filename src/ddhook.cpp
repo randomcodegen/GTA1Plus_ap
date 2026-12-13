@@ -793,7 +793,23 @@ namespace ddhook
                 s_frames = 0;
                 s_since = t1.QuadPart;
             }
-            return s_origFlip(self, target, flags);
+            // cnc-ddraw makes DDFLIP_WAIT wait for its faked 60 Hz vertical blank, which caps in-between frames
+            HRESULT hr;
+            if (gta1::FlipNoWait() && (flags & DDFLIP_WAIT))
+            {
+                static int s_logged = 0;
+                hr = s_origFlip(self, target, flags & ~DDFLIP_WAIT);
+                if (s_logged < 5 && (s_logged == 0 || FAILED(hr)))
+                {
+                    LOG("Flip without DDFLIP_WAIT: 0x%08lX", (unsigned long)hr);
+                    ++s_logged;
+                }
+                if (FAILED(hr))
+                    hr = s_origFlip(self, target, flags);
+            }
+            else
+                hr = s_origFlip(self, target, flags);
+            return hr;
         }
 
         HRESULT STDMETHODCALLTYPE Hook_CreateSurface(IDirectDraw* dd, LPDDSURFACEDESC desc, LPDIRECTDRAWSURFACE* out, IUnknown* outer)

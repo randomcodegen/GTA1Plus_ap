@@ -138,6 +138,12 @@ namespace gta1
     // Drive-by aus GTA London: im Fahrzeug schräg nach vorn aus dem Fenster schießen (Feuertaste, aktuelle Waffe).
     // London 1969 hat ihn hinter dem Cheat-Namen DRIVEBY, London 1961 immer (dort nicht abschaltbar). Spiel-Thread.
     bool DriveByAvailable();
+    // In-between frames between the game's 23.3 steps per second (only where the frame timing is known)
+    bool SmoothFramesAvailable();
+    void OnPump();                 // message loop, also outside the game
+    bool FlipNoWait();             // in-between frames run: flip without waiting for a (faked 60 Hz) vertical blank
+    void SetSmoothFrames(bool on);
+    void SetMaxFps(int fps);       // in-between frame limit, 0 = screen refresh rate
     bool SetDriveBy(bool on);
     bool DebugDriveByShot();       // Debug: Schuss aus einer Kopie der Figur wie beim Drive-by
     // Kisten: convert darf beim Aufstellen Typ und Menge ändern (x, y wie im Spiel), picked läuft, wenn ein Spieler

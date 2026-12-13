@@ -58,6 +58,7 @@ namespace
             controls::OnPump();
             logx::HeapCheck("Nachrichten: nach Controller");
             ddhook::OnPump();
+            gta1::OnPump();
             logx::HeapCheck("Nachrichten: nach Bildausgabe");
         }
         return got;
@@ -168,6 +169,8 @@ namespace
         gta1::SetSteerAssist(g_cfg.steerAssist);
         gta1::SetTrams(g_cfg.trams);                     // wirkt ab dem nächsten Levelstart
         gta1::SetDriveBy(g_cfg.driveBy);                 // im Optionsmenü umschaltbar
+        gta1::SetSmoothFrames(g_cfg.smoothFrames);
+        gta1::SetMaxFps(g_cfg.maxFps);
         firebomb::Tick();
         heli::Tick();
         missiontimers::Tick();

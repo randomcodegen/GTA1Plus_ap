@@ -14,7 +14,7 @@ namespace options
 {
     namespace
     {
-        enum class Type { Header, Bool, Int, Degrees, Choice, Language, HudScale, Seconds };
+        enum class Type { Header, Bool, Int, Degrees, Choice, Language, HudScale, Seconds, Fps };
 
         struct Option
         {
@@ -28,6 +28,9 @@ namespace options
         };
 
         const wchar_t* const kLanguages[] = { L"auto", L"de", L"en", L"fr", L"it" };
+        // 0 = screen refresh rate, 23 = the game's vanila 23.3 steps (no in-between frames), then common refresh rates.
+        // 70 and 140 are whole multiples of the steps: the same number of frames each step, evenly spaced.
+        const int kFpsSteps[] = { 0, 23, 30, 60, 70, 75, 90, 100, 120, 140, 144, 165, 180, 240, 360 };
 
         bool CutContentAvailable() { return gta1::TramsAvailable() || gta1::FirebombAvailable() || gta1::ModCarAvailable(); }
 
@@ -65,6 +68,8 @@ namespace options
             { Type::Int, text::OptRangeVehicle, &g_cfg.cameraRangeVehicle, false, 0, 90, 10 },
             { Type::Int, text::OptDeadZone, &g_cfg.cameraDeadZone, false, 0, 90, 10 },
             { Type::Bool, text::OptSteady, &g_cfg.cameraSteady, true },
+            { Type::Bool, text::OptSmoothFrames, &g_cfg.smoothFrames, false, 0, 0, 0, {}, &gta1::SmoothFramesAvailable },
+            { Type::Fps, text::OptMaxFps, &g_cfg.maxFps, false, 0, 0, 0, {}, &gta1::SmoothFramesAvailable },
             { Type::Choice, text::OptTilt, &g_cfg.tilt, false, 0, 2, 1, { text::OptOff, text::InVehicle, text::TiltAlways }, &tiltcam::Available },
             { Type::Degrees, text::OptTiltAngle, &g_cfg.tiltAngle, false, 0, 45, 5, {}, &tiltcam::Available },
             { Type::Bool, text::OptTiltRotate, &g_cfg.tiltRotate, false, 0, 0, 0, {}, &tiltcam::Available },
@@ -156,6 +161,13 @@ namespace options
             return buf;
         case Type::Choice:
             return text::Get(o.choices[std::clamp(*static_cast<int*>(o.value), 0, o.maxValue)]);
+        case Type::Fps:
+            if (*static_cast<int*>(o.value) == 0)
+                return text::Get(text::FpsScreen);
+            if (*static_cast<int*>(o.value) == 23)
+                return text::Get(text::FpsGame);
+            swprintf_s(buf, L"%d fps", *static_cast<int*>(o.value));
+            return buf;
         case Type::Language:
         {
             const int k = LanguageIndex();
@@ -201,6 +213,21 @@ namespace options
         {
             int& v = *static_cast<int*>(o.value);
             v = (v + dir + o.maxValue + 1) % (o.maxValue + 1);
+            break;
+        }
+        case Type::Fps:
+        {
+            // next step up or down from the current value
+            int& v = *static_cast<int*>(o.value);
+            const int n = (int)std::size(kFpsSteps);
+            int k = 0;
+            while (k + 1 < n && kFpsSteps[k + 1] <= v)
+                ++k;
+            if (dir < 0 && kFpsSteps[k] == v)
+                --k;
+            else if (dir > 0)
+                ++k;
+            v = kFpsSteps[(k % n + n) % n];
             break;
         }
         case Type::Language:

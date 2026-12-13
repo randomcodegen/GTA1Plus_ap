@@ -24,7 +24,7 @@ namespace text
             L"OnFootOnly", L"OptTrams", L"OptFirebomb", L"FirebombPicked", L"OptMinimapSize", L"OptMinimapZoom", L"HeliName", L"HeliHelp", L"OptGroupCutContent", L"OptHelicopter",
             L"LoadingSave", L"FirebombPickup",
             L"OptMissions", L"MissionsMain", L"MissionsAll", L"PoiPhone", L"PoiCarMission", L"PoiFrenzy", L"PoiPrize",
-            L"OptDriveBy",
+            L"OptDriveBy", L"OptSmoothFrames", L"OptMaxFps", L"FpsScreen", L"FpsGame",
         };
 
         struct LangTable
@@ -151,6 +151,8 @@ namespace text
                 L"Missionen auf der Karte", L"Telefone und Autos", L"alle, auch Kill Frenzies",
                 L"Missionstelefon", L"Auto mit Auftrag", L"Kill Frenzy", L"Belohnung",
                 L"Drive-by (aus London 1961)",
+                L"Flüssige Bewegung (Zwischenbilder)",
+                L"Bildrate höchstens", L"wie der Bildschirm", L"23 fps (wie im Spiel)",
             } },
             { L"en", {
                 L"PAUSED", L"Resume", L"Map & waypoints", L"Map", L"Quit level",
@@ -269,6 +271,8 @@ namespace text
                 L"Missions on the map", L"phones and cars", L"all, incl. kill frenzies",
                 L"Mission phone", L"Car with a job", L"Kill frenzy", L"Prize",
                 L"Drive-by (from London 1961)",
+                L"Smooth motion (in-between frames)",
+                L"Frame rate limit", L"screen refresh rate", L"23 fps (as in the game)",
             } },
             { L"fr", {
                 L"PAUSE", L"Reprendre", L"Carte et repères", L"Carte", L"Quitter le niveau",
@@ -387,6 +391,8 @@ namespace text
                 L"Missions sur la carte", L"téléphones et voitures", L"toutes, frénésies comprises",
                 L"Téléphone de mission", L"Voiture avec un job", L"Frénésie meurtrière", L"Récompense",
                 L"Tir depuis la voiture (Londres 1961)",
+                L"Mouvement fluide (images intermédiaires)",
+                L"Limite d'images par seconde", L"fréquence de l'écran", L"23 fps (comme le jeu)",
             } },
             { L"it", {
                 L"PAUSA", L"Riprendi", L"Mappa e segnaposti", L"Mappa", L"Esci dal livello",
@@ -505,6 +511,8 @@ namespace text
                 L"Missioni sulla mappa", L"telefoni e auto", L"tutte, anche le frenesie",
                 L"Telefono di missione", L"Auto con un lavoro", L"Frenesia omicida", L"Premio",
                 L"Drive-by (da Londra 1961)",
+                L"Movimento fluido (fotogrammi intermedi)",
+                L"Limite fotogrammi al secondo", L"frequenza dello schermo", L"23 fps (come il gioco)",
             } },
         };
         constexpr int kBuiltinCount = sizeof(kBuiltin) / sizeof(kBuiltin[0]);

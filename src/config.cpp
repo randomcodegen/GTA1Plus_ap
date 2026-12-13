@@ -141,6 +141,11 @@ static const char kDefaultIni[] =
     "; Steadier camera: it follows the character more closely instead of drifting behind\r\n"
     "; (the well-known GTAforums hex patch, applied in memory - the exe stays unchanged). Works without Enabled=1\r\n"
     "Steady=1\r\n"
+    "; Smooth motion: extra frames between the game's 23 steps per second\r\n"
+    "SmoothFrames=1\r\n"
+    "; Frame rate limit: 0 = screen refresh rate, 23 = as in the game, otherwise fps (up to 1000)\r\n"
+    "; Above 60 fps also set maxgameticks=-1 and maxfps=0 in ddraw.ini\r\n"
+    "MaxFps=0\r\n"
     "; Tilted camera in the style of GTA Chinatown Wars (prototype): 0 = off, 1 = in vehicles, 2 = always.\r\n"
     "; The mod tilts the finished game picture; to see further ahead the game draws the world smaller,\r\n"
     "; so the picture gets softer. Buildings keep their straight top-down look\r\n"
@@ -286,6 +291,8 @@ namespace
         { L"Camera",   L"RangeInVehicle", Kind::Int,  &g_cfg.cameraRangeVehicle, nullptr, nullptr },
         { L"Camera",   L"DeadZone",       Kind::Int,  &g_cfg.cameraDeadZone,     nullptr, nullptr },
         { L"Camera",   L"Steady",         Kind::Bool, &g_cfg.cameraSteady,       nullptr, nullptr },
+        { L"Camera",   L"SmoothFrames",   Kind::Bool, &g_cfg.smoothFrames,       nullptr, nullptr },
+        { L"Camera",   L"MaxFps",         Kind::Int,  &g_cfg.maxFps,             nullptr, nullptr },
         { L"Camera",   L"Tilt",           Kind::Int,  &g_cfg.tilt,               nullptr, nullptr },
         { L"Camera",   L"TiltAngle",      Kind::Int,  &g_cfg.tiltAngle,          nullptr, nullptr },
         { L"Camera",   L"TiltRotate",     Kind::Bool, &g_cfg.tiltRotate,         nullptr, nullptr },
@@ -422,6 +429,7 @@ void LoadConfig(const wchar_t* ini)
     g_cfg.vehicleView = std::clamp(g_cfg.vehicleView, 0, 3);
     g_cfg.footView = std::clamp(g_cfg.footView, 0, 3);
     g_cfg.trafficRange = std::clamp(g_cfg.trafficRange, 100, 250);
+    g_cfg.maxFps = g_cfg.maxFps <= 0 ? 0 : std::clamp(g_cfg.maxFps, 23, 1000);
     g_cfg.vibration = std::clamp(g_cfg.vibration, 0, 100);
     g_cfg.hudScale = std::clamp(g_cfg.hudScale, 0, 4);
     g_cfg.steerAssist = std::clamp(g_cfg.steerAssist, 0, 3);
