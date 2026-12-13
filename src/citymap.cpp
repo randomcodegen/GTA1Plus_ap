@@ -115,6 +115,9 @@ bool CityMap::Load(const std::string& cmpPath)
         m_remap2[i] = 0;
         m_rot2[i] = 0;
         m_z2[i] = 6;
+        m_navLevels[i] = 0;
+        for (int z = 0; z < 6; ++z)
+            m_slopeUp[z * 65536 + i] = 0;
 
         const uint32_t off = base[i];
         if (off + 2 > hdr->columnSize)
@@ -140,7 +143,19 @@ bool CityMap::Load(const std::string& cmpPath)
 
             // Straße auf irgendeiner Ebene zählt fürs GPS: Brückendeck, Tunnel unter Gebäuden, flacher Überweg
             if (!rail && (type == 2 || (lanes && type != 1)))
+            {
                 m_road[i] = 1;
+                m_navLevels[i] |= 1 << (height + k);
+            }
+            else if ((type == 3 || type == 4) && !flat)
+                m_navLevels[i] |= 1 << (height + k);
+            // Slopes 1-8 (2 blocks), 9-40 (8 blocks), 41-44 (45°)
+            if (const int slope = (bi.typeMap >> 8) & 63; slope && slope <= 44 && height + k < 6)
+            {
+                static const uint8_t kRise[4] = { 0, 2, 3, 1 };
+                const int group = slope <= 8 ? (slope - 1) / 2 : slope <= 40 ? (slope - 9) / 8 : slope - 41;
+                m_slopeUp[(height + k) * 65536 + i] = (uint8_t)(1 + kRise[group]);
+            }
 
             if (bi.lid && !m_lid[i])
             {
@@ -170,6 +185,13 @@ bool CityMap::Load(const std::string& cmpPath)
                 m_type[i] = type; // fester Boden ohne eigenen Typ
                 typeDone = true;
             }
+        }
+        // squares and the like without a surface type: on top of the highest solid ground
+        if (!m_navLevels[i])
+        {
+            const int z = (m_flat[i] && m_z2[i] < 6 ? m_z2[i] : m_z[i]) - 1;
+            if (z >= 0 && z < 6)
+                m_navLevels[i] = (uint8_t)(1 << z);
         }
     }
 

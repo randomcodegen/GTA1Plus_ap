@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <queue>
 
+#include <tuple>
+
 namespace nav
 {
     namespace
@@ -30,10 +32,13 @@ namespace nav
         DWORD g_lastSearch = 0;
         const CityMap* g_lastMap = nullptr;
 
-        // A*-Puffer: Zustand = Zelle * 4 + Richtung (0 Nord, 1 Ost, 2 Süd, 3 West)
+        // A* buffers: state = (cell * 6 + level) * 4 + direction (0 north, 1 east, 2 south, 3 west). An entry counts
+        // only if its stamp is the current search, so nothing needs clearing between searches.
+        constexpr int kLevels = 6;
         std::vector<float> g_cost;
         std::vector<int> g_parent;
-        std::vector<uint8_t> g_closed;
+        std::vector<uint32_t> g_stamp;
+        uint32_t g_search = 0;
 
         const int kDx[4] = { 0, 1, 0, -1 };
         const int kDy[4] = { -1, 0, 1, 0 };
@@ -104,33 +109,76 @@ namespace nav
             return -1;
         }
 
-        bool Search(const CityMap& map, int start, int goal, bool onFoot, std::vector<int>& cells)
+        // level of the start cell nearest the player's height (blocks from the top, street 3.98)
+        int StartLevel(const CityMap& map, int cell, float z)
         {
-            const size_t states = 65536 * 4;
-            g_cost.assign(states, 1e30f);
-            g_parent.assign(states, -1);
-            g_closed.assign(states, 0);
+            const int mask = map.NavLevels(cell & 255, cell >> 8);
+            int best = std::clamp((int)z, 0, kLevels - 1);
+            for (int r = 0; r < kLevels; ++r)
+            {
+                if (best - r >= 0 && (mask >> (best - r) & 1))
+                    return best - r;
+                if (best + r < kLevels && (mask >> (best + r) & 1))
+                    return best + r;
+            }
+            return best;
+        }
 
-            using Entry = std::pair<float, int>;
+        // from level la in (ax, ay) one step in direction d to level lb in the neighbour
+        // keeps routes from leaving a bridge or its ramp for the road below
+        bool LevelStep(const CityMap& map, int ax, int ay, int la, int d, int bx, int by, int lb)
+        {
+            const int upA = map.SlopeUp(ax, ay, la), upB = map.SlopeUp(bx, by, lb);
+            const int back = (d + 2) % 4;
+            if (la == lb)
+                return upA == upB || ((upA < 0 || upA == back) && (upB < 0 || upB == d));   // via low ends only
+            if (la == lb + 1)
+                return upA == d && (upB < 0 || upB == d);         // up off A's high end
+            if (lb == la + 1)
+                return upB == back && (upA < 0 || upA == upB);    // down onto B's high end
+            return false;
+        }
+
+        bool Search(const CityMap& map, int start, int startLevel, int goal, bool onFoot, std::vector<int>& cells)
+        {
+            const size_t states = 65536 * kLevels * 4;
+            if (g_cost.size() != states)
+            {
+                g_cost.assign(states, 0);
+                g_parent.assign(states, -1);
+                g_stamp.assign(states, 0);
+            }
+            if (++g_search == 0)   // wrapped: stamps from long ago would count again
+            {
+                std::fill(g_stamp.begin(), g_stamp.end(), 0);
+                g_search = 1;
+            }
+            const auto cost = [&](int s) { return g_stamp[s] == g_search ? g_cost[s] : 1e30f; };
+
+            // Entry: estimate, cost so far, state
+            // With this heuristic a state popped at a higher cost than its best is stale
+            using Entry = std::tuple<float, float, int>;
             std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
             const int gx = goal & 255, gy = goal >> 8;
             auto h = [&](int cell) { return (float)(std::abs((cell & 255) - gx) + std::abs((cell >> 8) - gy)); };
 
             for (int d = 0; d < 4; ++d)
             {
-                g_cost[start * 4 + d] = 0;
-                open.push({ h(start), start * 4 + d });
+                const int s = (start * kLevels + startLevel) * 4 + d;
+                g_cost[s] = 0;
+                g_parent[s] = -1;
+                g_stamp[s] = g_search;
+                open.push({ h(start), 0.0f, s });
             }
 
             int found = -1;
             while (!open.empty())
             {
-                const int s = open.top().second;
+                const auto [f, g, s] = open.top();
                 open.pop();
-                if (g_closed[s])
+                if (g > cost(s))
                     continue;
-                g_closed[s] = 1;
-                const int cell = s >> 2, dir = s & 3;
+                const int cell = s / (kLevels * 4), level = (s >> 2) % kLevels, dir = s & 3;
                 if (cell == goal)
                 {
                     found = s;
@@ -147,13 +195,20 @@ namespace nav
                     const float step = StepCost(map, nx, ny, onFoot);
                     if (step < 0)
                         continue;
-                    const int ns = (ny * 256 + nx) * 4 + d;
-                    const float cost = g_cost[s] + step + (d != dir ? kTurnCost : 0.0f);
-                    if (cost < g_cost[ns])
+                    const int levels = map.NavLevels(nx, ny);
+                    for (int nl = 0; nl < kLevels; ++nl)
                     {
-                        g_cost[ns] = cost;
-                        g_parent[ns] = s;
-                        open.push({ cost + h(ny * 256 + nx), ns });
+                        if (!(levels >> nl & 1) || !LevelStep(map, x, y, level, d, nx, ny, nl))
+                            continue;
+                        const int ns = ((ny * 256 + nx) * kLevels + nl) * 4 + d;
+                        const float c = g + step + (d != dir ? kTurnCost : 0.0f);
+                        if (c < cost(ns))
+                        {
+                            g_cost[ns] = c;
+                            g_parent[ns] = s;
+                            g_stamp[ns] = g_search;
+                            open.push({ c + h(ny * 256 + nx), c, ns });
+                        }
                     }
                 }
             }
@@ -162,7 +217,7 @@ namespace nav
 
             cells.clear();
             for (int s = found; s >= 0; s = g_parent[s])
-                cells.push_back(s >> 2);
+                cells.push_back(s / (kLevels * 4));
             std::reverse(cells.begin(), cells.end());
             return true;
         }
@@ -255,12 +310,13 @@ namespace nav
         g_lastSearch = now;
 
         std::vector<int> cells;
-        bool found = start >= 0 && goal >= 0 && Search(map, start, goal, onFoot, cells);
+        const int level = start >= 0 ? StartLevel(map, start, p->z) : 0;
+        bool found = start >= 0 && goal >= 0 && Search(map, start, level, goal, onFoot, cells);
         if (!found && start >= 0)
         {
             // Ziel liegt z.B. im Wasser neben einer Bahnbrücke: bis zur nächsten erreichbaren Straße führen
             const int road = NearestRoad(map, target.x, target.y);
-            found = road >= 0 && road != goal && Search(map, start, road, onFoot, cells);
+            found = road >= 0 && road != goal && Search(map, start, level, road, onFoot, cells);
         }
         if (!found)
         {

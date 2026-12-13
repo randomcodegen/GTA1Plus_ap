@@ -26,6 +26,12 @@ public:
     // Befahrbare Straße auf irgendeiner Ebene: Brücken, Tunnel, Überwege und Bahnübergänge eingeschlossen
     bool IsRoad(int x, int y) const { return m_road[(y & 255) * 256 + (x & 255)] != 0; }
 
+    // levels a route can be on in this column, bit z = block z from the top (3 = street): road, pavement, field
+    // a bridge over a road has two, one apart: only a slope block lets a route change level
+    uint8_t NavLevels(int x, int y) const { return m_navLevels[(y & 255) * 256 + (x & 255)]; }
+    // slope block at level z: direction it rises toward (0 north, 1 east, 2 south, 3 west), -1 = none
+    int SlopeUp(int x, int y, int z) const { return (int)m_slopeUp[(z % 6) * 65536 + (y & 255) * 256 + (x & 255)] - 1; }
+
 private:
     struct Tile
     {
@@ -50,6 +56,8 @@ private:
     uint8_t m_type[256 * 256] = {};  // 0 Luft, 1 Wasser, 2 Straße, 3 Gehweg, 4 Wiese, 5 Gebäude
     uint8_t m_z[256 * 256] = {};     // Höhe der Deckelfläche (0 = ganz oben, 5 = ganz unten)
     uint8_t m_road[256 * 256] = {};  // 1 Straße in der Spalte, 2 kurze Lücke zwischen Straßen
+    uint8_t m_navLevels[256 * 256] = {};   // bit per level
+    uint8_t m_slopeUp[6 * 256 * 256] = {}; // per level: 1 + direction the slope rises toward, 0 = none
     // Oberster Deckel ist flach (Zaun, Brückenträger, Überweg - Farbe 0 durchsichtig): der Deckel darunter
     uint8_t m_flat[256 * 256] = {};
     uint8_t m_lid2[256 * 256] = {}, m_remap2[256 * 256] = {}, m_rot2[256 * 256] = {}, m_z2[256 * 256] = {};
