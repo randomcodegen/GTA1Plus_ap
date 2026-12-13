@@ -780,9 +780,9 @@ namespace overlay
 
         void LoadGame()
         {
-            // Das Angebot beim Levelstart lädt in den frischen Level; aus dem Pausenmenü wird der Level erst neu gestartet
-            bool restarting = false;
-            const char* error = g_confirmKind == Confirm::StartLoad ? saves::Load() : saves::LoadWithRestart(restarting);
+            // load popup at level start loads into the fresh level once it is set up, the pause menu restarts the level first
+            bool restarting = g_confirmKind == Confirm::StartLoad;
+            const char* error = restarting ? saves::LoadWhenReady() : saves::LoadWithRestart(restarting);
             if (error)
             {
                 LOG("Laden fehlgeschlagen: %s", error);

@@ -18,6 +18,8 @@ namespace saves
     // Laden mitten im Level: erst den Level neu starten, geladen wird, sobald er eingerichtet ist (wie das Angebot
     // beim Levelstart). nullptr = Neustart läuft, sonst Grund; ohne Neustart (Spielversion) gleich laden wie Load()
     const char* LoadWithRestart(bool& restarting);
+    // Popup at level start accepted: load once the script has set the level up
+    const char* LoadWhenReady();
     // Der Neustart für das Laden läuft noch: Wartebild statt Spiel, keine Eingaben
     bool Reloading();
     // Datum und Punkte des vorhandenen Stands für die Anzeige

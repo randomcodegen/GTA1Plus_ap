@@ -144,6 +144,8 @@ namespace gta1
     bool FlipNoWait();             // in-between frames run: flip without waiting for a (faked 60 Hz) vertical blank
     void SetSmoothFrames(bool on);
     void SetMaxFps(int fps);       // in-between frame limit, 0 = screen refresh rate
+    bool FastForward(int steps);   // run the next steps without pacing, false if the wait is not hooked
+    bool FastForwarding();
     bool SetDriveBy(bool on);
     bool DebugDriveByShot();       // Debug: Schuss aus einer Kopie der Figur wie beim Drive-by
     // Kisten: convert darf beim Aufstellen Typ und Menge ändern (x, y wie im Spiel), picked läuft, wenn ein Spieler

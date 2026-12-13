@@ -1243,6 +1243,7 @@ namespace gta1
     static bool s_smooth = false, s_waitHooked = false;
     static int s_maxFps = 0;   // frame rate limit, 0 = screen refresh rate
     static int s_waitTicks = 0;   // deferred FrameWait from the main loop
+    static int s_fastSteps = 0;   // steps left to run without waiting (behind the loading cover)
     static bool s_capture = false; // record the sprites of the next real frame
     static bool s_between = false; // an in-between frame is being drawn
     struct SpritePos { int32_t* rec; int32_t x, y, z; int16_t angle; };
@@ -1460,11 +1461,21 @@ namespace gta1
     // replaces FrameWait in the main loop: RenderHook does the waiting once the frame is ready
     static void __cdecl FrameWaitHook(int ticks)
     {
+        if (s_fastSteps > 0)
+        {
+            --s_fastSteps;
+            *reinterpret_cast<volatile int32_t*>(A.TickCounter) = 0;
+            s_capture = false;
+            s_frameStart.QuadPart = 0;   // in-between frames resync on the game's wait afterwards
+            SetFlipNoWait(true);
+            return;
+        }
         if (s_smooth)
         {
             s_waitTicks = ticks;
             return;
         }
+        SetFlipNoWait(false);
         reinterpret_cast<void(__cdecl*)(int)>(A.FrameWait)(ticks);
     }
 
@@ -4054,6 +4065,12 @@ namespace gta1
             SetFlipNoWait(false);
     }
     void SetMaxFps(int fps) { s_maxFps = std::max(0, fps); }
+    bool FastForward(int steps)
+    {
+        s_fastSteps = s_waitHooked ? std::max(s_fastSteps, steps) : 0;
+        return s_waitHooked;
+    }
+    bool FastForwarding() { return s_fastSteps > 0; }
     void SetSmoothFrames(bool on) { s_smooth = on && s_waitHooked; }
     void SetPlayerFireAngle(int angle) { s_fireAngle = angle; }
 
@@ -5777,12 +5794,27 @@ namespace gta1
         const bool links = A.ProcTrigger && in.procTriggers.size() == addr::ScriptProcs * 2;
         if (links)
             memcpy(reinterpret_cast<void*>(A.ProcTrigger), in.procTriggers.data(), in.procTriggers.size());
+        // A phone group ringing when saved: end its MPHONE process as the game does when the player walks off, so the
+        // trigger starts it fresh. Ringing it in place raced the game: MPHONE's range check (0x48EA10) reads a position
+        // copy in the player record that still holds the level start, then it went quiet until the player left and came back.
+        int ended = 0;
+        if (links)
+            for (int proc = 0; proc < addr::ScriptProcs; ++proc)
+            {
+                int16_t* active = reinterpret_cast<int16_t*>(A.ScriptProcBlock + proc * 2);
+                const int16_t index = *reinterpret_cast<const int16_t*>(A.ScriptProcBlock + 0x460 + proc * 2);
+                if (*active && index >= 0 && index < kScriptLines && LineCommand(LineAt(index)) == CmdMPhone)
+                {
+                    *active = 0;
+                    ++ended;
+                }
+            }
         if (A.PhoneState && A.PhoneQuiet && A.PhoneRinging)
         {
             *reinterpret_cast<uint8_t*>(A.PhoneRinging) = 0;
             std::fill(std::begin(s_ringRefresh), std::end(s_ringRefresh), true);
-            LOG("Spielstand: %d Telefone still, klingeln lässt sie das geladene Skript; %d Telefongruppen wieder bereit",
-                silenced, links ? RearmPhoneTriggers() : 0);
+            LOG("Save: %d phones silenced, the loaded script rings them, %d phone groups rearmed, %d phone group processes ended",
+                silenced, links ? RearmPhoneTriggers() : 0, ended);
         }
         s_mission = MissionLog();
         s_phones = PhoneGroup();

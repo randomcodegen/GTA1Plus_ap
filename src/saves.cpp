@@ -21,7 +21,6 @@ namespace saves
                                            // 8: mit ihren Figuren, 9: mit den Kisten, 10: mit den Auslösern der Prozesse,
                                            // 11: mit dem erreichten Punkteziel
         constexpr DWORD kAutosaveDelay = 2500;      // nach MISSION_END, bis Belohnung und Ansage durch sind
-        constexpr DWORD kOfferDelay = 3000;         // frühestens so lange nach Levelstart anbieten
 
         std::wstring g_dir;
         DWORD    g_autosaveAt = 0;                  // 0 = kein Autosave fällig
@@ -34,6 +33,7 @@ namespace saves
         bool     g_noticeError = false;
         // Laden nach Neustart des Levels: angefordert in Levelstart g_reloadFrom, Stand g_reloadPath
         bool     g_reloadPending = false;
+        bool     g_reloadHere = false;              // load into this level once set up (popup at level start)
         unsigned g_reloadFrom = 0;
         DWORD    g_reloadSince = 0;
         std::wstring g_reloadPath;
@@ -42,6 +42,8 @@ namespace saves
         // über das Angebot am Levelstart, das ohne Neustart auskommt)
         constexpr DWORD kCoverAfterLoad = 1200;
         DWORD    g_coverUntil = 0;
+        constexpr int kSettleSteps = 28;            // game steps in kCoverAfterLoad, run fast when possible
+        bool     g_coverFast = false;               // cover ends once those steps are through
 
         struct Header
         {
@@ -312,7 +314,10 @@ namespace saves
         if (!error && state.firebombs >= 0)
             firebomb::SetAmmo(state.firebombs);
         if (!error)
+        {
             g_coverUntil = (GetTickCount() + kCoverAfterLoad) | 1;
+            g_coverFast = gta1::FastForward(kSettleSteps);
+        }
         g_autosaveAt = 0;
         LOG("Spielstand laden: %ls (%d Punkte) %s", path.c_str(), state.score, error ? error : "ok");
         return error;
@@ -342,6 +347,7 @@ namespace saves
             return Load();
         restarting = true;
         g_reloadPending = true;
+        g_reloadHere = false;
         g_reloadFrom = g_level;
         g_reloadSince = GetTickCount();
         g_reloadPath = path;
@@ -350,9 +356,27 @@ namespace saves
         return nullptr;
     }
 
+    // popup at level start accepted: the script is still setting the level up,
+    // load once it is done (game is accelerated in the background)
+    const char* LoadWhenReady()
+    {
+        TrackLevel();
+        const std::wstring path = SlotPath();
+        if (path.empty() || !HasSave())
+            return "no save";
+        g_reloadPending = true;
+        g_reloadHere = true;
+        g_reloadFrom = g_level;
+        g_reloadSince = GetTickCount();
+        g_reloadPath = path;
+        g_autosaveAt = 0;
+        LOG("Loading save once the level is set up (%ls)", path.c_str());
+        return nullptr;
+    }
+
     bool Reloading()
     {
-        if (g_coverUntil && (int)(GetTickCount() - g_coverUntil) >= 0)
+        if (g_coverUntil && ((int)(GetTickCount() - g_coverUntil) >= 0 || (g_coverFast && !gta1::FastForwarding())))
             g_coverUntil = 0;
         return g_reloadPending || g_coverUntil != 0;
     }
@@ -401,7 +425,8 @@ namespace saves
             Notice(text::LoadFailed, true);
             return;
         }
-        if (g_level == g_reloadFrom || now - g_levelSince < kOfferDelay || !LevelReady() || !gta1::IsPlayerOnFoot())
+        if ((!g_reloadHere && g_level == g_reloadFrom) || !LevelReady() ||
+            !gta1::IsPlayerOnFoot())
             return;
         g_reloadPending = false;
         g_offered = g_level;    // dieser Levelstart braucht kein Angebot mehr
@@ -419,7 +444,10 @@ namespace saves
     {
         TrackLevel();
         if (g_reloadPending)
+        {
+            gta1::FastForward(1);   // in the background: let the script set the level up at full speed
             FinishReload();
+        }
         if (!g_autosaveAt || (int)(GetTickCount() - g_autosaveAt) < 0)
             return;
         // Nach einer Mission sitzt der Spieler oft noch im Fahrzeug: erst speichern, wenn er ausgestiegen ist
@@ -446,8 +474,7 @@ namespace saves
     bool TakeLoadOffer()
     {
         TrackLevel();
-        if (g_reloadPending || g_level == g_offered || GetTickCount() - g_levelSince < kOfferDelay || !LevelReady() ||
-            !gta1::IsPlayerOnFoot())
+        if (g_reloadPending || g_level == g_offered || !Available())
             return false;
         g_offered = g_level;
         const std::wstring path = SlotPath();
