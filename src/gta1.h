@@ -88,7 +88,7 @@ namespace gta1
     bool SetCameraOverride(void (*cb)());
     // Sichtbereich der Spiellogik um diesen Faktor vergrößern (Verkehr entsteht und verschwindet weiter draußen)
     // und feste Kamera im Fahrzeug und zu Fuß aus Höhe und zoom (0 = wie im Spiel); auch während des Spiels änderbar
-    bool SetViewOptions(float viewRectScale, int vehicleHeight, int vehicleZoom, int footHeight, int footZoom);
+    bool SetViewOptions(float viewRectScale, float vehicleScale, float footScale);   // scales: 1 = as in the game
     bool OverrideRenderCamera(float centerX, float centerY, float shrink, float& used);
     // Läuft, wenn die Welt fertig gezeichnet ist und bevor das Spiel sein HUD darüberlegt
     void SetBeforeHudCallback(void (*cb)());

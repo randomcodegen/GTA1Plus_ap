@@ -73,10 +73,8 @@ namespace options
             { Type::Choice, text::OptTilt, &g_cfg.tilt, false, 0, 2, 1, { text::OptOff, text::InVehicle, text::TiltAlways }, &tiltcam::Available },
             { Type::Degrees, text::OptTiltAngle, &g_cfg.tiltAngle, false, 0, 45, 5, {}, &tiltcam::Available },
             { Type::Bool, text::OptTiltRotate, &g_cfg.tiltRotate, false, 0, 0, 0, {}, &tiltcam::Available },
-            { Type::Choice, text::OptVehicleView, &g_cfg.vehicleView, false, 0, 3, 1,
-              { text::ViewGame, text::ViewHigh, text::ViewHigher, text::ViewMax } },
-            { Type::Choice, text::OptFootView, &g_cfg.footView, false, 0, 3, 1,
-              { text::ViewGame, text::ViewHigh, text::ViewHigher, text::ViewMax } },
+            { Type::Int, text::OptVehicleView, &g_cfg.vehicleView, false, 50, 450, 25 },
+            { Type::Int, text::OptFootView, &g_cfg.footView, false, 50, 450, 25 },
             { Type::Int, text::OptTrafficRange, &g_cfg.trafficRange, false, 100, 250, 25 },
 
             { Type::Header, text::OptGroupGameplay },

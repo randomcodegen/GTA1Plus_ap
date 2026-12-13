@@ -809,10 +809,7 @@ namespace gta1
     static void (*s_cameraOverride)() = nullptr;
     static bool s_inViewRect = false;
     static float s_viewRectScale = 1.0f;   // Sichtbereich der Spiellogik (Verkehr entsteht knapp außerhalb)
-    static int s_vehicleHeight = 0, s_vehicleZoom = 0; // feste Fahrzeugkamera, 0 = wie im Spiel
-    static int s_footHeight = 0, s_footZoom = 0;       // dasselbe zu Fuß
-    static float s_heightBlend = 0;                    // Anteil der festen Kamera am Bild
-    static float s_fixedHeight = 0, s_fixedZoom = 0;   // feste Kamera, läuft ihrem Ziel nach
+    static float s_vehicleScale = 1, s_footScale = 1;  // view size relative to the game's camera
     static float s_cameraFlight = 0;                   // Hubschrauber: 0..1 zur Kamera schneller Fahrt
     static bool s_steady = false;                      // custom smooth follow instead of the game's
     // Hubschrauber: das Fahrzeug, das der Mod selbst bewegt und zeichnet. Für das Zeichnen des Spiels liegt es
@@ -823,7 +820,6 @@ namespace gta1
     static int32_t s_hiddenX = 0;
     static void HideModCar();
     static void ShowModCar();
-    static DWORD s_heightTick = 0;
     static void RestoreRenderCamera();
 
     static int PlayerPed();
@@ -878,61 +874,59 @@ namespace gta1
         rect[4] = halfW;
     }
 
-    // Feste Kamera im Fahrzeug und zu Fuß, weich überblendet beim Ein- und Aussteigen und beim Umstellen. Das Spiel
-    // zoomt über Höhe und zoom: zu Fuß fest 78/284, im Fahrzeug mit dem Tempo von 80/284 (stehend) bis 268/90.
-    // Es schreibt beide jeden Tick neu, deshalb wirkt das nicht auf seine eigene Glättung zurück. focal folgt aus
-    // zoom wie in der Kameraführung (Bezugsbreite * zoom / 320). Die Bildbreite geht mit 1/zoom, zoom wird deshalb
-    // im Verhältnis überblendet - sonst liefe das Herauszoomen zu Fuß (284 -> 90) am Ende davon.
-    static void ApplyFixedHeight(int player, CameraData& cam)
+    // camera distance along the game's zoom path (78/284 on foot, 268/90 at top speed)
+    static void ScaleView(int player, CameraData& cam)
     {
-        const DWORD now = GetTickCount();
-        const float dt = s_heightTick ? std::min((now - s_heightTick) / 1000.0f, 0.1f) : 0.0f;
-        s_heightTick = now;
-        const int type = *reinterpret_cast<int*>(A.PlayerCtrl + player * L.PlayerStride);
-        const int height = type == 0 ? s_vehicleHeight : type == 2 ? s_footHeight : 0;
-        const int zoom = type == 0 ? s_vehicleZoom : type == 2 ? s_footZoom : 0;
-        const bool want = height > 0 && zoom > 0;
-        if (want)
-        {
-            if (s_heightBlend <= 0)
-            {
-                s_fixedHeight = (float)height;
-                s_fixedZoom = (float)zoom;
-            }
-            else
-            {
-                // Anderes Ziel als bisher (ein- oder ausgestiegen, Einstellung geändert): zügig hinüber
-                const float k = std::min(1.0f, dt / 0.25f);
-                s_fixedHeight += (height - s_fixedHeight) * k;
-                s_fixedZoom *= std::pow(zoom / s_fixedZoom, k);
-            }
-        }
-        s_heightBlend = std::clamp(s_heightBlend + (want ? dt : -dt) / 0.8f, 0.0f, 1.0f);
-        if (s_heightBlend <= 0 || s_fixedZoom <= 0 || cam.zoom <= 0)
+        if (cam.zoom <= 0)
             return;
-        const float t = s_heightBlend * s_heightBlend * (3 - 2 * s_heightBlend);
-        // Die Werte gelten für eine Figur auf Straßenhöhe (Boden von Ebene 4, z = 255 Pixel). Die Kamerahöhe zählt
-        // aber von der Oberkante der Karte, der Abstand zur Figur ist Höhe + z: wie das Spiel (0x42B992 zieht die Höhe
-        // des Ziels ab) um den Höhenunterschied verschieben, sonst rückte die Kamera auf hohen Bauten heran und entfernte
-        // sich in Senken.
-        float fixed = s_fixedHeight;
+        const int type = *reinterpret_cast<int*>(A.PlayerCtrl + player * L.PlayerStride);
+        const float want = type == 0 ? s_vehicleScale : type == 2 ? s_footScale : 1.0f;
+        float lift = 0;   // target above street level
         int ctrl = -1;
         if (const GtaPos* pos = ControlledPos(player, ctrl))
+            lift = pos->z / 65536.0f - 255.0f;
+        const auto halfWidth = [](float h, float z) { return (h + 384) * 160 / z; };
+        const auto path = [](float s, float& h, float& z) { h = 78 + 190 * s; z = 284 * std::pow(90.0f / 284, s); };
+        // run the view size through two low-passes per step (in log, so in and out look alike)
+        // called once per game step, so the step is the clock
+        static float s_raw = 0, s_f1 = 0, s_f2 = 0;
+        static unsigned s_level = ~0u;
+        const float raw = std::log(halfWidth(cam.height + lift, (float)cam.zoom));
+        if (s_level != s_levelLoads || std::fabs(raw - s_raw) > 0.5f)   // level start or a camera cut
         {
-            constexpr float kStreetZ = 255.0f;
-            fixed -= (pos->z / 65536.0f) - kStreetZ;
-            fixed = std::clamp(fixed, 16.0f, 716.0f);   // Grenzen wie in der Kameraführung des Spiels (0x42B9BB)
+            s_level = s_levelLoads;
+            s_f1 = s_f2 = raw + std::log(want);
         }
-        // Nach oben begrenzt: halbe Breite des Sichtbereichs (Höhe + 0x180) * 160 / zoom höchstens 1160 wie bei schneller
-        // Fahrt (268/90), es sei denn, das Spiel selbst geht gerade weiter. Darüber zeichnet es nicht mehr alles, und
-        // die Spielfigur verliert den Boden unter den Füßen: Max auf dem Startplateau von San Andreas (Höhe 457, halbe
-        // Breite 1490) ließ sie einsinken und sterben, 205/132 (Höhe 398, halbe Breite 950) nicht. Bei Max bleibt auf
-        // Anhöhen deshalb kein Spielraum für den Ausgleich.
+        s_raw = raw;
+        const float a = 1 - std::exp(-(3 / 70.0f) / 0.18f);   // 90 % of a change in 0.7 s
+        s_f1 += (raw + std::log(want) - s_f1) * a;
+        s_f2 += (s_f1 - s_f2) * a;
+        const float target = std::exp(s_f2);
+        float lo = -0.32f, hi = 2.0f, h, z;   // lo: height 17, the game's minimum is 16
+        path(lo, h, z);
+        if (target <= halfWidth(h, z))
+        {
+            h = 16;   // closer than the path goes: zoom in only
+            z = std::min(500.0f, 400 * 160 / target);
+        }
+        else
+        {
+            for (int i = 0; i < 24; ++i)
+            {
+                const float mid = (lo + hi) / 2;
+                path(mid, h, z);
+                (halfWidth(h, z) < target ? lo : hi) = mid;
+            }
+            path(hi, h, z);
+        }
+        // at most the half width of top speed (1160) unless the game goes further itself: beyond it the game no longer
+        // draws everything and the player can sink through the ground
         constexpr int kMaxHalfWidth = 1160;
         const int gameHalfWidth = (cam.height + 0x180) * 160 / cam.zoom;
-        cam.height = (int)std::lround(cam.height + (fixed - cam.height) * t);
-        cam.zoom = std::max(1, (int)std::lround(cam.zoom * std::pow(s_fixedZoom / cam.zoom, t)));
-        cam.focal = cam.baseW * cam.zoom / 320;
+        cam.height = std::clamp((int)std::lround(h - lift), 16, 716);
+        cam.zoom = std::max(1, (int)std::lround(z));
+        // drawing uses only focal (0x42B7E0): from the unrounded zoom, a whole zoom step would be 1 % of the picture
+        cam.focal = std::max(1, (int)std::lround(cam.baseW * z / 320));
         const int limit = std::max(kMaxHalfWidth, gameHalfWidth) * cam.zoom / 160 - 0x180;
         cam.height = std::max(16, std::min(cam.height, limit));
     }
@@ -1017,7 +1011,7 @@ namespace gta1
         ShowModCar();
         if (player == *reinterpret_cast<int*>(A.LocalPlayer))
         {
-            ApplyFixedHeight(player, CameraOf(player));
+            ScaleView(player, CameraOf(player));
             // Fliegen wie schnelle Fahrt (Höhe 268, zoom 90): weiter weg geht nicht, mehr zeichnet das Spiel nicht
             CameraData& cam = CameraOf(player);
             if (s_cameraFlight > 0 && cam.zoom > 0)
@@ -4121,17 +4115,15 @@ namespace gta1
         return true;
     }
 
-    bool SetViewOptions(float viewRectScale, int vehicleHeight, int vehicleZoom, int footHeight, int footZoom)
+    bool SetViewOptions(float viewRectScale, float vehicleScale, float footScale)
     {
         if (!s_supported || !A.Camera || !HaveViewRect() || !A.PlayerCtrl)
             return false;
         if (!HookViewRect())
             return false;
         s_viewRectScale = std::clamp(viewRectScale, 1.0f, 3.0f);
-        s_vehicleHeight = std::clamp(vehicleHeight, 0, 716);
-        s_vehicleZoom = std::clamp(vehicleZoom, 0, 500);
-        s_footHeight = std::clamp(footHeight, 0, 716);
-        s_footZoom = std::clamp(footZoom, 0, 500);
+        s_vehicleScale = std::clamp(vehicleScale, 0.5f, 5.0f);
+        s_footScale = std::clamp(footScale, 0.5f, 5.0f);
         return true;
     }
 
