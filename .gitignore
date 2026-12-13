@@ -24,3 +24,6 @@
 
 # Weitergabe-Paket (tools\make-package.ps1)
 /dist/
+
+# local stuff
+/local/
