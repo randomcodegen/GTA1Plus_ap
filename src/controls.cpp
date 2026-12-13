@@ -96,8 +96,12 @@ namespace controls
         // die Spielauflösung statt der echten Fenstergröße - darum die echten user32-Funktionen verwenden
         using GetClientRect_t = BOOL(WINAPI*)(HWND, LPRECT);
         using GetForegroundWindow_t = HWND(WINAPI*)();
+        using GetCursorPos_t = BOOL(WINAPI*)(LPPOINT);
+        using ScreenToClient_t = BOOL(WINAPI*)(HWND, LPPOINT);
         GetClientRect_t g_getClientRect = nullptr;
         GetForegroundWindow_t g_getForegroundWindow = nullptr;
+        GetCursorPos_t g_getCursorPos = nullptr;
+        ScreenToClient_t g_screenToClient = nullptr;
 
         bool GameHasFocus()
         {
@@ -464,17 +468,22 @@ namespace controls
 
         // Maus (Client-Koordinaten aus den Fenstermeldungen) auf Spielkoordinaten abbilden;
         // cnc-ddraw skaliert das Bild mit festem Seitenverhältnis in die Fenstermitte
-        bool MouseToGame(float& x, float& y)
+        // The game reads messages once per step (23 Hz),
+        // in-between frames draw the crosshair in between.
+        bool MouseToGame(float& x, float& y, bool live = false)
         {
             int gw = 0, gh = 0;
             RECT rc = {};
             if (!g_haveMouse || !g_getClientRect || !overlay::ScreenSize(gw, gh) || !g_getClientRect(g_mouseWnd, &rc) ||
                 rc.right <= 0 || rc.bottom <= 0)
                 return false;
+            POINT m = g_mouse;
+            if (live && (!g_getCursorPos || !g_screenToClient || !g_getCursorPos(&m) || !g_screenToClient(g_mouseWnd, &m)))
+                return false;
             g_dbg.client = rc;
             const float scale = std::min(rc.right / (float)gw, rc.bottom / (float)gh);
-            x = (g_mouse.x - (rc.right - gw * scale) * 0.5f) / scale;
-            y = (g_mouse.y - (rc.bottom - gh * scale) * 0.5f) / scale;
+            x = (m.x - (rc.right - gw * scale) * 0.5f) / scale;
+            y = (m.y - (rc.bottom - gh * scale) * 0.5f) / scale;
             return true;
         }
 
@@ -798,6 +807,9 @@ namespace controls
         const HMODULE user32 = GetModuleHandleW(L"user32.dll");
         g_getClientRect = reinterpret_cast<GetClientRect_t>(hooks::FindExport(user32, "GetClientRect"));
         g_getForegroundWindow = reinterpret_cast<GetForegroundWindow_t>(hooks::FindExport(user32, "GetForegroundWindow"));
+        // Unhooked like GetClientRect: cnc-ddraw scales the cursor to the game's resolution
+        g_getCursorPos = reinterpret_cast<GetCursorPos_t>(hooks::FindExport(user32, "GetCursorPos"));
+        g_screenToClient = reinterpret_cast<ScreenToClient_t>(hooks::FindExport(user32, "ScreenToClient"));
         if (!g_getClientRect)
             g_getClientRect = &::GetClientRect;
         if (!g_getForegroundWindow)
@@ -968,6 +980,8 @@ namespace controls
         y = g_crossY;
         if (g_crossStick)
             tiltcam::GameToOutput(g_crossX, g_crossY, x, y);
+        else if (!g_padActive)
+            MouseToGame(x, y, true);   // drawn every frame: follow the cursor, not the last step
         return true;
     }
 
@@ -988,6 +1002,8 @@ namespace controls
             return false;
         x = g_crossX;
         y = g_crossY;
+        if (!g_padActive)
+            MouseToGame(x, y, true);
         return true;
     }
 
