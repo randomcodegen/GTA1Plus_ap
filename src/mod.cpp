@@ -48,6 +48,13 @@ namespace
         {
             logx::HeapCheck("Nachrichten: nach PeekMessage");
             const bool removed = (remove & PM_REMOVE) != 0;
+            // the game swallows Alt+F4 
+            // (its window procedure never lets Windows turn it into a close)
+            if (got && msg && msg->message == WM_SYSKEYDOWN && msg->wParam == VK_F4)
+            {
+                LOG("Alt+F4: quitting");
+                ExitProcess(0);
+            }
             if (got && msg && removed)
                 controls::OnMessage(*msg);
             if (got && msg && overlay::FilterMessage(*msg, removed))
