@@ -20,6 +20,8 @@ struct Config
     bool alwaysAim      = false; // Twin-Stick: immer zum Fadenkreuz schauen, seitwärts laufen
     bool walkToCrosshair = false; // Twin-Stick: W läuft zum Fadenkreuz statt im Bild nach oben
     bool showCrosshair  = true;  // Fadenkreuz zeichnen (zielen geht auch ohne)
+    int  crosshairDot   = 0;     // draw as a dot instead: 0 off, 1 2x2 pixels, 2 4x4 pixels
+    int  crosshairColor = 0;     // 0 white, 1 yellow, 2 green, 3 cyan, 4 pink
     bool wasdDriving    = true;  // Twin-Stick: auch im Auto mit WASD fahren
     bool tankTurret     = false; // Panzerturm folgt dem Fadenkreuz bzw. dem rechten Stick
     bool portraitColors = true;  // Spielfigur passend zum Portrait einfärben

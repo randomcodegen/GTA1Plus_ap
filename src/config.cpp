@@ -60,6 +60,10 @@ static const char kDefaultIni[] =
     "; Draw the crosshair on foot and the mouse cursor for looking around in vehicles\r\n"
     "; (0 = hidden; aiming and looking around with the mouse or the right stick still work)\r\n"
     "ShowCrosshair=1\r\n"
+    "; Draw both as a small dot instead: 0 = off, 1 = 2x2 pixels, 2 = 4x4 pixels\r\n"
+    "CrosshairDot=0\r\n"
+    "; Crosshair dot color: 0 = white, 1 = yellow, 2 = green, 3 = cyan, 4 = pink\r\n"
+    "CrosshairColor=0\r\n"
     "; With TwinStick=1, also drive vehicles with WASD (the arrow keys still work)\r\n"
     "WASDDriving=1\r\n"
     "; The gun turret of the tank turns to the crosshair (needs TwinStick=1) or where the right stick points.\r\n"
@@ -303,6 +307,8 @@ namespace
         { L"Features", L"AlwaysAim",      Kind::Bool, &g_cfg.alwaysAim,      nullptr, nullptr },
         { L"Features", L"WalkToCrosshair", Kind::Bool, &g_cfg.walkToCrosshair, nullptr, nullptr },
         { L"Features", L"ShowCrosshair",  Kind::Bool, &g_cfg.showCrosshair,  nullptr, nullptr },
+        { L"Features", L"CrosshairDot",   Kind::Int,  &g_cfg.crosshairDot,   nullptr, nullptr },
+        { L"Features", L"CrosshairColor", Kind::Int,  &g_cfg.crosshairColor, nullptr, nullptr },
         { L"Features", L"WASDDriving",    Kind::Bool, &g_cfg.wasdDriving,    nullptr, nullptr },
         { L"Features", L"TankTurret",     Kind::Bool, &g_cfg.tankTurret,     nullptr, nullptr },
         { L"Features", L"Controller",     Kind::Bool, &g_cfg.controller,     nullptr, nullptr },
@@ -486,6 +492,8 @@ void LoadConfig(const wchar_t* ini)
     g_cfg.maxFps = g_cfg.maxFps <= 0 ? 0 : std::clamp(g_cfg.maxFps, 23, 1000);
     g_cfg.vibration = std::clamp(g_cfg.vibration, 0, 100);
     g_cfg.hudScale = std::clamp(g_cfg.hudScale, 0, 4);
+    g_cfg.crosshairDot = std::clamp(g_cfg.crosshairDot, 0, 2);
+    g_cfg.crosshairColor = std::clamp(g_cfg.crosshairColor, 0, 4);
     g_cfg.lowColor = std::clamp(g_cfg.lowColor, 0, 3);
     g_cfg.smoothTextures = std::clamp(g_cfg.smoothTextures, 0, 2);
     g_cfg.steerAssist = std::clamp(g_cfg.steerAssist, 0, 3);

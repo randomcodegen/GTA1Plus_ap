@@ -2540,19 +2540,42 @@ namespace overlay
             c.Composite(v, x, y, bw, bh);
         }
 
+        uint32_t CrosshairColor()
+        {
+            const uint32_t colors[] = { 0xFFFFFF, 0xFFE600, 0x39FF14, 0x00E5FF, 0xFF2BD6 };
+            return colors[g_cfg.crosshairColor];
+        }
+
+        // draws the crosshair as a small dot if that is set, else returns false
+        bool DrawDot(SurfaceView& v, float x, float y)
+        {
+            if (!g_cfg.crosshairDot)
+                return false;
+            const int size = g_cfg.crosshairDot * 2;
+            const int left = (int)std::floor(x - (size - 1) / 2.0f), top = (int)std::floor(y - (size - 1) / 2.0f);
+            // dark outline keeps the dot visible
+            g_canvas.BeginLayer(left - 1, top - 1, size + 2, size + 2);
+            g_canvas.Blend(left - 1, top - 1, size + 2, size + 2, 0x000000, 160);
+            g_canvas.Fill(left, top, size, size, CrosshairColor());
+            g_canvas.Composite(v, left - 1, top - 1, size + 2, size + 2);
+            return true;
+        }
+
         // Zielkreis für die Twin-Stick-Steuerung mit der Maus
         void DrawCrosshair(SurfaceView& v, float x, float y)
         {
+            if (DrawDot(v, x, y))
+                return;
             Canvas& c = g_canvas;
             const float r = std::max(6.0f, v.height / 55.0f);
             const int bx = (int)(x - r * 2), by = (int)(y - r * 2), bs = (int)(r * 4) + 2;
             c.BeginLayer(bx, by, bs, bs);
             c.Ring(x, y, r, 4.0f, 0x000000, 120);
-            c.Ring(x, y, r, 2.0f, 0xFFFFFF, 235);
+            c.Ring(x, y, r, 2.0f, CrosshairColor(), 235);
             for (int i = 0; i < 4; ++i)
             {
                 const float dx = i == 0 ? 1.f : i == 1 ? -1.f : 0.f, dy = i == 2 ? 1.f : i == 3 ? -1.f : 0.f;
-                c.Line(x + dx * r * 0.45f, y + dy * r * 0.45f, x + dx * r * 1.55f, y + dy * r * 1.55f, 2.0f, 0xFFFFFF, 235);
+                c.Line(x + dx * r * 0.45f, y + dy * r * 0.45f, x + dx * r * 1.55f, y + dy * r * 1.55f, 2.0f, CrosshairColor(), 235);
             }
             c.Circle(x, y, 1.8f, 0xFF4B3E);
             c.Composite(v, bx, by, bs, bs);
@@ -2561,13 +2584,15 @@ namespace overlay
         // Mauszeiger zum Umschauen im Fahrzeug: schlichter Ring ohne Zielkreuz
         void DrawLookCursor(SurfaceView& v, float x, float y)
         {
+            if (DrawDot(v, x, y))
+                return;
             Canvas& c = g_canvas;
             const float r = std::max(5.0f, v.height / 70.0f);
             const int bx = (int)(x - r * 2), by = (int)(y - r * 2), bs = (int)(r * 4) + 2;
             c.BeginLayer(bx, by, bs, bs);
             c.Ring(x, y, r, 4.0f, 0x000000, 100);
-            c.Ring(x, y, r, 2.0f, 0xFFFFFF, 200);
-            c.Circle(x, y, 1.8f, 0xFFFFFF, 200);
+            c.Ring(x, y, r, 2.0f, CrosshairColor(), 200);
+            c.Circle(x, y, 1.8f, CrosshairColor(), 200);
             c.Composite(v, bx, by, bs, bs);
         }
 

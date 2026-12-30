@@ -25,7 +25,7 @@ namespace options
             void* value;
             bool restart;                   // wirkt erst nach Neustart
             int minValue, maxValue, step;   // Int/Degrees: Bereich und Schrittweite (Prozent bzw. Grad)
-            text::Id choices[4];            // Choice: Beschriftung je Wert (0..maxValue)
+            text::Id choices[5];            // Choice: Beschriftung je Wert (0..maxValue)
             bool (*available)();            // nullptr = immer; sonst nur anbieten, wenn die Spielversion es kann
         };
 
@@ -66,6 +66,9 @@ namespace options
             { Type::Bool, text::OptAlwaysAim, &g_cfg.alwaysAim },
             { Type::Bool, text::OptWalkToCrosshair, &g_cfg.walkToCrosshair },
             { Type::Bool, text::OptShowCrosshair, &g_cfg.showCrosshair },
+            { Type::Choice, text::OptCrosshairDot, &g_cfg.crosshairDot, false, 0, 2, 1, { text::OptOff, text::DotSize2, text::DotSize4 } },
+            { Type::Choice, text::OptCrosshairColor, &g_cfg.crosshairColor, false, 0, 4, 1,
+              { text::ColorWhite, text::ColorYellow, text::ColorGreen, text::ColorCyan, text::ColorPink } },
             { Type::Bool, text::OptWasdDriving, &g_cfg.wasdDriving },
             { Type::Bool, text::OptTankTurret, &g_cfg.tankTurret, false, 0, 0, 0, {}, &gta1::TurretAvailable },
             { Type::Bool, text::OptController, &g_cfg.controller },

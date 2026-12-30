@@ -29,6 +29,8 @@ namespace text
             L"OptLowColor", L"LowColorOn", L"LowColorCoarse", L"LowColorVeryCoarse", L"LowColorNextLevel", L"OptSmooth",
             L"OptShowCrosshair",
             L"OptMissionArrow", L"OptRedArrow", L"OptCoverArrow", L"OptTankTurret", L"OptWantedDecay", L"WantedOne", L"WantedAll",
+            L"OptCrosshairDot", L"DotSize2", L"DotSize4",
+            L"OptCrosshairColor", L"ColorWhite", L"ColorYellow", L"ColorGreen", L"ColorCyan", L"ColorPink",
         };
 
         struct LangTable
@@ -163,6 +165,8 @@ namespace text
                 L"Fahndung baut sich ab",
                 L"Nur Stufe 1",
                 L"Alle Stufen",
+                L"Fadenkreuz als Punkt", L"2x2 Pixel", L"4x4 Pixel",
+                L"Farbe des Fadenkreuzes", L"weiß", L"gelb", L"grün", L"cyan", L"pink",
             } },
             { L"en", {
                 L"PAUSED", L"Resume", L"Map & waypoints", L"Map", L"Quit level",
@@ -289,6 +293,8 @@ namespace text
                 L"Wanted level wears off",
                 L"Level 1 only",
                 L"All levels",
+                L"Crosshair dot", L"2x2 pixels", L"4x4 pixels",
+                L"Crosshair color", L"white", L"yellow", L"green", L"cyan", L"pink",
             } },
             { L"fr", {
                 L"PAUSE", L"Reprendre", L"Carte et repères", L"Carte", L"Quitter le niveau",
@@ -415,6 +421,8 @@ namespace text
                 L"L'indice de recherche baisse",
                 L"Niveau 1 seulement",
                 L"Tous les niveaux",
+                L"Viseur en point", L"2x2 pixels", L"4x4 pixels",
+                L"Couleur du viseur", L"blanc", L"jaune", L"vert", L"cyan", L"rose",
             } },
             { L"it", {
                 L"PAUSA", L"Riprendi", L"Mappa e segnaposti", L"Mappa", L"Esci dal livello",
@@ -541,6 +549,8 @@ namespace text
                 L"Il livello di ricercato cala",
                 L"Solo livello 1",
                 L"Tutti i livelli",
+                L"Mirino a punto", L"2x2 pixel", L"4x4 pixel",
+                L"Colore del mirino", L"bianco", L"giallo", L"verde", L"ciano", L"rosa",
             } },
         };
         constexpr int kBuiltinCount = sizeof(kBuiltin) / sizeof(kBuiltin[0]);

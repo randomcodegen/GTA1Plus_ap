@@ -175,6 +175,15 @@ namespace text
         OptWantedDecay,
         WantedOne,
         WantedAll,
+        OptCrosshairDot,
+        DotSize2,
+        DotSize4,
+        OptCrosshairColor,
+        ColorWhite,
+        ColorYellow,
+        ColorGreen,
+        ColorCyan,
+        ColorPink,
         Count
     };
 

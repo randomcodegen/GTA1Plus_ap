@@ -5052,7 +5052,7 @@ namespace gta1
             CmdBankAlarmOff = 81, CmdCancelBriefing = 91, CmdKillProcess = 96, CmdKillSideProc = 98,
             CmdPowerupOff = 100, CmdKillSpecProc = 101, CmdScoreCheck = 102, CmdIsGoalDead = 105,
             CmdMobileBrief = 111, CmdMessageBrief = 116, CmdDropWantedLevel = 119, CmdIncCount = 127,
-            CmdKickStart = 89, CmdCompare = 128, CmdReset = 129, CmdKeepThisProc = 130, CmdDeadArrested = 132,
+            CmdKickStart = 89, CmdMakeObj = 11, CmdCarOn = 33, CmdParkedOn = 88, CmdCompare = 128, CmdReset = 129, CmdKeepThisProc = 130, CmdDeadArrested = 132,
             CmdStopFrenzy = 134, CmdKfCancelBriefing = 138, CmdKfCancelGeneral = 140,
             CmdFrenzySet = 103, CmdPowerupDone = 133, CmdKfProcess = 141, CmdResetKf = 142,
             CmdResetWithBriefs = 145, CmdRedArrowOff = 146,
@@ -5780,10 +5780,43 @@ namespace gta1
             return 0;
         }
 
+        // a failed mission can start again while its storyline still runs.
+        // give it back the objects it changed, as they were at the level start
+        
+        std::vector<uint8_t> s_freshObjects;   // copy of the object table from the level start
+
+        void ResetForReplay(uint32_t command, const uint8_t* line, int index)
+        {
+            const int size = L.ScriptObjSize, slots = (int)s_freshObjects.size() / size;
+            // spawning overwrites an object's model with the number of the new car or person
+            // without the original model, the next spawn would pick a random one
+            if (command == CmdParkedOn || command == CmdCarOn || command == CmdPedOn || command == CmdMakeObj)
+            {
+                uint8_t* entry = ScriptObject(Field(line, FObj));
+                const int slot = entry ? (int)(entry - ObjectSlot(0)) / size : slots;
+                if (slot < slots && SlotType(entry) != SlotType(&s_freshObjects[slot * size]))
+                {
+                    memcpy(entry, &s_freshObjects[slot * size], size);
+                    LOG("AP: object %d is spawned again, original data restored", Field(line, FObj));
+                }
+            }
+            for (const Storyline& s : s_story)
+                for (const int start : s.starts)
+                    if (LabelLine(start) == index)
+                        for (int i = 0; i < slots; ++i)
+                        {
+                            const uint8_t* fresh = &s_freshObjects[i * size];
+                            // byte 28 is 0 for objects of a single mission, 1 for those the whole level shares
+                            if (SlotType(fresh) == kObjCounter && !fresh[28] && SlotType(ObjectSlot(i)) == kObjCounter)
+                                memcpy(ObjectSlot(i) + 4, fresh + 4, 4);
+                        }
+        }
+
         void StoryCommand(uint32_t command, uint8_t* line, int index)
         {
             if (s_story.empty() || !s_storyUnlocked)
                 return;
+            ResetForReplay(command, line, index);
             // the text of an answered booth phone is based on the storylines first mission.
             // hide it if that mission is passed or locked, because another one starts then
             if (const int entry = LabelLine(Field(line, FSucc)); command == CmdBrief && entry >= 0)
@@ -6103,6 +6136,7 @@ namespace gta1
                 s_startTaken = false;
                 s_retryEnd = -1;
                 s_retryJob = nullptr;
+                s_freshObjects.assign(ObjectSlot(0), ObjectSlot(ObjectSlotCount()));
                 // switch phones on at the level start (turn the DISABLE line into ENABLE)
                 // the list covers all levels, so skip entries that don't match a line of this one
                 std::lock_guard<std::mutex> lock(s_openMutex);
@@ -7325,7 +7359,9 @@ namespace gta1
         if (!A.ProcTrigger || !A.Triggers || !A.ScriptActive)
             return 0;
         bool busy[kTriggerCount] = {};
-        for (int p = 0; p < addr::ScriptProcs; ++p)
+        // triggers never start processes 0 to 3
+        // but process 0 still lists trigger 0 (the first phone group of San Andreas 1)
+        for (int p = 4; p < addr::ScriptProcs; ++p)
         {
             const int16_t t = *reinterpret_cast<const int16_t*>(A.ProcTrigger + p * 2);
             if (*reinterpret_cast<const int16_t*>(A.ScriptActive + p * 2) != 0 && t >= 0 && t < kTriggerCount)
