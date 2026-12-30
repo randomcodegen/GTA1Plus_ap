@@ -19,9 +19,11 @@ namespace overlay
 
     // Wird bei jedem PeekMessageA des Spiels aufgerufen (auch wenn das Spiel pausiert ist)
     void OnPump();
+    bool MenuPausesGame();              // the open menu paused the game
 
     // Für den Controller (alles im Spiel-Thread)
     bool MenuActive();                  // Menü offen oder gerade angefordert
+    bool ConsoleOpen();                 // AP console open or requested
     void InjectKey(int vk);             // wirkt im Menü wie ein Tastendruck
     void SetHeld(int vk, bool held);    // gehaltene Richtung zum Verschieben der Karte
     void RequestOpen(bool mapPage);

@@ -32,6 +32,7 @@ namespace pois
             int trigger = 0;
             int carLine = -1;
             int phoneLine = -1, phoneCount = 0;
+            int frenzyCheck = -1;   // script index of the kill frenzy's FRENZY_CHECK
         };
 
         struct Section
@@ -41,6 +42,8 @@ namespace pois
             std::vector<Poi> pois;
             std::vector<Start> starts;
             std::vector<Poi> prizes;         // Belohnungskisten nach Kill Frenzies (Vice City)
+            std::vector<std::pair<std::pair<int, int>, int>> powerups;   // block -> POWERUP object line
+            std::vector<int> carTriggers;    // every CARTRIGGER object line, for LogStarts
         };
 
         // Objektzeile "<nr> [1] (<x>,<y>,<z>) <TYP> <a> <b> ..."; die 1 vor dem Ort heißt: besteht ab Levelstart,
@@ -53,16 +56,23 @@ namespace pois
             int a = 0, b = 0;      // Auslöser: Zielzeile, CARTRIGGER: Objektzeile des Fahrzeugs
         };
 
-        // Befehlszeile "<nr> <BEFEHL> <obj> <succ> <fail> <data> ..."; succ 0 = weiter mit der nächsten Zeile,
-        // > 0 = Sprung, -1 = Ende des Prozesses; fail ebenso für den anderen Ausgang
+        // script line: "<number> <COMMAND> <obj> <succ> <fail> <data> ..."
+        // succ: where to go on after success: 0 = next line, > 0 = jump to that line, -1 = end the process
+        // fail: the same after a failure
         struct Command
         {
             int line = 0;
-            bool frenzy = false;   // gehört zu einer Kill Frenzy
-            bool mphone = false;   // MPHONE: Telefone ab Objektzeile obj, fail = Anzahl
-            bool powerupOn = false, powerupDone = false;   // POWERUP_ON / IS_POWERUP_DONE (data = Frist in Bildern)
-            bool kickstart = false;                        // KICKSTART: startet zusätzlich einen Prozess bei obj
-            bool end = false;                              // END: Level zu Ende
+            int index = 0;         // position among the commands, as the game numbers its script lines
+            bool frenzy = false;   // belongs to a kill frenzy
+            bool frenzyCheck = false;
+            bool mphone = false;   // MPHONE: a group of phones, obj = object line of the first one, fail = how many
+            bool answer = false;   // ANSWER: a phone rings, answering it starts a mission
+            bool disable = false;
+            bool count = false;    // INCCOUNT: raises a counter
+            bool wait = false;     // SURVIVE (waits) or COMPARE (checks a counter)
+            bool powerupOn = false, powerupDone = false;   // POWERUP_ON / IS_POWERUP_DONE (data = time limit in frames)
+            bool kickstart = false;                        // KICKSTART: starts an extra process at line obj
+            bool end = false;                              // END: the level is over
             int obj = 0, succ = 0, fail = 0, data = 0;
         };
 
@@ -70,6 +80,9 @@ namespace pois
         std::vector<Start> g_starts;
         std::vector<Poi> g_missions;
         std::vector<Poi> g_prizes;
+        std::vector<std::pair<int, int>> g_carTriggers;   // CARTRIGGER object line, last trigger state
+        std::vector<std::pair<std::pair<int, int>, int>> g_powerups;
+        int g_section = 0;   // mission.ini section of the running level, 0 = unknown
         unsigned g_level = ~0u;
         DWORD g_retryTick = 0, g_missionTick = 0, g_prizeTick = 0;
         bool g_prizeOn = false;
@@ -141,7 +154,12 @@ namespace pois
             static const char* const kFrenzy[] = { "KF_PROCESS", "FRENZY_SET", "FRENZY_BRIEF", "FRENZY_CHECK",
                                                    "KF_BRIEF_TIMED", "KF_BRIEF_GENERAL" };
             c.frenzy = std::any_of(std::begin(kFrenzy), std::end(kFrenzy), [&](const char* k) { return cmd == k; });
+            c.frenzyCheck = cmd == "FRENZY_CHECK";
             c.mphone = cmd == "MPHONE";
+            c.answer = cmd == "ANSWER";
+            c.disable = cmd == "DISABLE";
+            c.count = cmd == "INCCOUNT";
+            c.wait = cmd == "SURVIVE" || cmd == "COMPARE";
             c.powerupOn = cmd == "POWERUP_ON";
             c.powerupDone = cmd == "IS_POWERUP_DONE";
             c.kickstart = cmd == "KICKSTART";
@@ -204,11 +222,17 @@ namespace pois
         void FindStarts(Section& s, const std::map<int, Object>& objects, std::vector<Command>& commands)
         {
             std::sort(commands.begin(), commands.end(), [](const Command& l, const Command& r) { return l.line < r.line; });
+            const auto player = std::find_if(objects.begin(), objects.end(), [](const auto& e) { return e.second.type == "PLAYER"; });
 
             for (const auto& [line, o] : objects)
             {
                 const bool phones = o.type == "MPHONES", car = o.type == "CARTRIGGER", place = o.type == "TRIGGER";
-                if (!o.on || (!phones && !car && !place))
+                if (car)
+                    s.carTriggers.push_back(line);
+                // a trigger on the player's start block fires asap, flagged on or not (level intro mission)
+                const bool atSpawn = place && player != objects.end() && o.x == player->second.x && o.y == player->second.y;
+                const bool spawn = atSpawn && !o.on;
+                if ((!o.on && !spawn) || (!phones && !car && !place))
                     continue;
                 const std::vector<int> reached = Reach(commands, o.a);
                 bool frenzy = false;
@@ -238,6 +262,9 @@ namespace pois
 
                 Start st;
                 st.line = line;
+                for (int i : reached)
+                    if (commands[i].frenzyCheck && st.frenzyCheck < 0)
+                        st.frenzyCheck = commands[i].index;
                 if (phones)
                 {
                     st.kind = Kind::Phone;
@@ -259,9 +286,22 @@ namespace pois
                 }
                 else
                 {
-                    if (!frenzy)
+                    // the first command that runs when the player steps on the spot
+                    const auto first = std::find_if(commands.begin(), commands.end(), [&](const Command& c) { return c.line == o.a; });
+                    // Vice City: the spot starts a mission if the next command rings a phone
+                    const bool call = first != commands.end() && first + 1 != commands.end() && (first + 1)->answer;
+                    // skip waits and checks, like JobStart in gta1.cpp
+                    auto then = first;
+                    if (then != commands.end())
+                        for (int k = 0; k < 4 && then + 1 != commands.end() && (then + 1)->wait; ++k)
+                            ++then;
+                    // the player spawns on the spot:
+                    // it starts a mission if the script switches the spot off and then rings a phone or raises a counter
+                    const bool job = atSpawn && first != commands.end() && first->disable && first->obj == line &&
+                                     then + 1 != commands.end() && ((then + 1)->answer || (then + 1)->count);
+                    if (!frenzy && !call && !job)
                         continue;
-                    st.kind = Kind::Frenzy;
+                    st.kind = frenzy ? Kind::Frenzy : Kind::Phone;
                     st.trigger = kTrigPlace;
                 }
                 s.starts.push_back(st);
@@ -302,14 +342,17 @@ namespace pois
                 if (!ParseObject(p, nr, o))
                 {
                     Command c;
+                    c.index = (int)commands.size();
                     if (ParseCommand(p, c))
                         commands.push_back(c);
                     continue;
                 }
                 Section& s = sections.back();
                 s.objectLines.push_back(nr);
+                if (o.type == "POWERUP")
+                    s.powerups.push_back({ { o.x > 255 ? o.x / 64 : o.x, o.y > 255 ? o.y / 64 : o.y }, nr });
                 if (o.type == "TRIGGER" || o.type == "CARTRIGGER" || o.type == "MPHONES" || o.type == "DUM_MISSION_TRIG" ||
-                    o.type == "PHONE_TOGG" || o.type == "POWERUP" || IsCarObject(o.type))
+                    o.type == "PHONE_TOGG" || o.type == "POWERUP" || o.type == "PLAYER" || IsCarObject(o.type))
                     objects[nr] = o;
                 const Kind kind = o.type == "SPRAY" ? Kind::Spray : o.type == "BOMBSHOP" ? Kind::BombShop
                                 : o.type == "CRANE" ? Kind::Crane : Kind::Count;
@@ -381,9 +424,14 @@ namespace pois
                 g_current.clear();
                 return bestScore > 0; // unpassend, aber eingelesen: nicht ständig neu versuchen
             }
+            g_section = best->number;
             g_current = Merge(best->pois);
             g_starts = best->starts;
             g_prizes = best->prizes;
+            g_powerups = best->powerups;
+            g_carTriggers.clear();
+            for (int line : best->carTriggers)
+                g_carTriggers.push_back({ line, -1 });
             int counts[(int)Kind::Count] = {};
             for (const Start& s : g_starts)
                 ++counts[(int)s.kind];
@@ -391,6 +439,11 @@ namespace pois
                 "%d Autos mit Auftrag, %d Kill Frenzies, %d Belohnungskisten", best->number, path.c_str(), bestScore,
                 (unsigned)g_current.size(), counts[(int)Kind::Phone], counts[(int)Kind::CarMission], counts[(int)Kind::Frenzy],
                 (int)g_prizes.size());
+            std::string lines;
+            for (const Start& s : g_starts)
+                if (s.kind == Kind::Frenzy)
+                    lines += " " + std::to_string(s.frenzyCheck);
+            LOG("Kill frenzy FRENZY_CHECK lines:%s", lines.c_str());   // must match apworld missions.py FRENZIES
             return true;
         }
 
@@ -407,17 +460,35 @@ namespace pois
             }
             return false;
         }
+
+        // the start can trigger now, at x, y
+        bool Armed(const Start& s, float& x, float& y)
+        {
+            int kind, state;
+            if (!gta1::ScriptTrigger(s.line, kind, state, x, y) || kind != s.trigger)
+                return false;
+            // 1 = switched on
+            // a phone booth stays at 3 (fired) as long as the player is near it
+            if (state != 1 && !(s.kind == Kind::Phone && state == 3))
+                return false;
+            if (s.kind == Kind::Phone && !PhonesLeft(s))
+                return false;
+            return s.carLine < 0 || gta1::ScriptCarPos(s.carLine, x, y);
+        }
     }
 
     const std::vector<Poi>& Current()
     {
         const unsigned level = gta1::LevelLoads();
-        if (level != g_level && gta1::InGame() && GetTickCount() - g_retryTick > 2000)
+        // new level: read its data as soon as its script starts
+        // if the player spawns on a locked mission, the lock must know the level right away
+        if (level != g_level && (gta1::InGame() || gta1::ScriptStarted()) && GetTickCount() - g_retryTick > 2000)
         {
             g_retryTick = GetTickCount();
             g_current.clear();
             g_starts.clear();
             g_prizes.clear();
+            g_section = 0;
             if (Load())
                 g_level = level;
             std::vector<heli::Spot> spots;
@@ -426,6 +497,22 @@ namespace pois
                 g_current.push_back({ Kind::Heli, s.x, s.y });
         }
         return g_current;
+    }
+
+    std::vector<int> PowerupsAt(int x, int y)
+    {
+        std::vector<int> out;
+        if (pois::Section())
+            for (const auto& [pos, line] : g_powerups)
+                if (pos == std::make_pair(x, y))
+                    out.push_back(line);
+        return out;
+    }
+
+    int Section()
+    {
+        Current();
+        return g_level == gta1::LevelLoads() ? g_section : 0;
     }
 
     const std::vector<Poi>& Missions(int level)
@@ -441,22 +528,80 @@ namespace pois
             return g_missions;
         for (const Start& s : g_starts)
         {
-            if (s.kind == Kind::Frenzy && level < 2)
-                continue;
-            int kind, state;
             float x, y;
-            if (!gta1::ScriptTrigger(s.line, kind, state, x, y) || kind != s.trigger)
-                continue;
-            // scharf (1); eine Telefongruppe steht auf ausgelöst (3), solange man bei ihr ist
-            if (state != 1 && !(s.kind == Kind::Phone && state == 3))
-                continue;
-            if (s.kind == Kind::Phone && !PhonesLeft(s))
-                continue;
-            if (s.carLine >= 0 && !gta1::ScriptCarPos(s.carLine, x, y))
-                continue;
-            g_missions.push_back({ s.kind, x, y });
+            if ((s.kind != Kind::Frenzy || level >= 2) && Armed(s, x, y))
+                g_missions.push_back({ s.kind, x, y, s.trigger == kTrigPhones ? s.phoneLine : s.line,
+                                       s.trigger == kTrigPhones ? s.phoneCount : 1 });
         }
         return g_missions;
+    }
+
+    const std::vector<std::pair<int, Poi>>& Starts()
+    {
+        static std::vector<std::pair<int, Poi>> s_out;
+        static DWORD s_tick = 0;
+        Current();
+        const DWORD now = GetTickCount();
+        if (now - s_tick < 250)
+            return s_out;
+        s_tick = now;
+        s_out.clear();
+        if (g_level != gta1::LevelLoads())
+            return s_out;
+        for (const Start& s : g_starts)
+        {
+            float x, y;
+            if (Armed(s, x, y))
+                s_out.push_back({ s.kind == Kind::Frenzy ? s.frenzyCheck : -1,
+                                  { s.kind, x, y, s.trigger == kTrigPhones ? s.phoneLine : s.line, s.trigger == kTrigPhones ? s.phoneCount : 1 } });
+        }
+        return s_out;
+    }
+
+    std::vector<std::pair<int, int>> PhoneGroups()
+    {
+        std::vector<std::pair<int, int>> out;
+        if (pois::Section())
+            for (const Start& s : g_starts)
+                if (s.kind == Kind::Phone && s.phoneLine >= 0)
+                    out.push_back({ s.phoneLine, s.phoneCount });
+        return out;
+    }
+
+    std::vector<std::tuple<int, int, int>> FrenzyStarts()
+    {
+        std::vector<std::tuple<int, int, int>> out;
+        if (pois::Section())
+            for (const Start& s : g_starts)
+                if (s.kind == Kind::Frenzy)
+                    out.push_back({ s.line, s.carLine, s.frenzyCheck });
+        return out;
+    }
+
+    std::vector<std::pair<int, int>> CarMissions()
+    {
+        std::vector<std::pair<int, int>> out;
+        if (pois::Section())
+            for (const Start& s : g_starts)
+                if (s.kind == Kind::CarMission)
+                    out.push_back({ s.line, s.carLine });
+        return out;
+    }
+
+    void LogStarts()
+    {
+        if (!pois::Section())
+            return;
+        for (auto& [line, last] : g_carTriggers)
+        {
+            int kind, state;
+            float x, y;
+            if (!gta1::ScriptTrigger(line, kind, state, x, y))
+                continue;
+            if (last == 1 && state != 1)
+                LOG("Mission start: car trigger %d at %.0f,%.0f went from armed to state %d", line, x, y, state);
+            last = state;
+        }
     }
 
     bool Prize(float& x, float& y)

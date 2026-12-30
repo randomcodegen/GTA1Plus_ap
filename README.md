@@ -15,7 +15,7 @@ ASI plugin, no game files changed.
 
 ## Install
 
-Extract the release zip into the game folder (next to `GTA.exe`). 
+Extract `GTA1Plus.zip` from the [latest release](https://github.com/randomcodegen/GTA1Plus_ap/releases/latest) into the game folder (next to `GTA.exe`). 
 
 `dsound.dll` is a small loader for `scripts\*.asi`. Works with the Ready2Play CD-music fix (`winmm.dll`), unlike the Ultimate ASI Loader.
 
@@ -69,7 +69,7 @@ Extract the release zip into the game folder (next to `GTA.exe`).
 
 **Cut content** (GTA1 and Rockstar Classics)
 - Trams in San Andreas: four trams, 19 stops with the game's unused stop sign.
-- Firebomb: in some pistol and machine-gun crates. Thrown at the crosshair location.
+- Firebomb: in some pistol and machine-gun crates (not in Archipelago games). Thrown at the crosshair location.
 - Helicopter: four per city. Weapon keys climb and descend.
 
 **Rockstar Classics extras** (`[Display]` in the INI)
@@ -99,6 +99,11 @@ The game's own key settings keep working.
 
 Pause menu → "GTA1Plus options", saved to `scripts\GTA1Plus.ini` (all options and keys, explained in the file). Settings with * need a restart. Texts: `scripts\GTA1Plus_lang.ini` (English, German, French, Italian).
 
+## Archipelago Support
+
+Play GTA 1 in an [Archipelago](https://archipelago.gg) multiworld (`GTA.exe` 1.0.0.1 only).  
+See the [setup guide](https://github.com/randomcodegen/GTA1Plus_ap/blob/main/apworld/gta1/docs/setup_en.md).
+
 ## Troubleshooting
 
 - Log: `scripts\GTA1Plus.log` (partly German). First lines show if your version was recognised ("erkannt").
@@ -106,11 +111,20 @@ Pause menu → "GTA1Plus options", saved to `scripts\GTA1Plus.ini` (all options 
 
 ## Building
 
-Visual Studio 2022, `GTA1Plus.sln`, **Release | x86**:
+You need Visual Studio 2022, CMake 3.24 or newer (in `PATH`) and [APCpp](https://github.com/randomcodegen/APCpp):
+
+```
+git clone --recursive https://github.com/randomcodegen/APCpp
+```
+
+Set the environment variable `APCPP_SOURCE_DIR` to that folder (default: `%USERPROFILE%\Documents\projects\APCpp`).  
+The first build also builds APCpp.
+
+Open `GTA1Plus.sln` and build **Release | x86**:
 - `Release\GTA1Plus\GTA1Plus.asi` (mod)
 - `Release\Loader\dsound.dll` (loader)
 
-`tools\make-package.ps1` builds `dist\GTA1Plus` and `dist\GTA1Plus.zip` (with this README as `README.txt`). Game addresses: `src/gta1.cpp`.
+`tools\make-package.ps1` builds `dist\GTA1Plus`, `dist\GTA1Plus.zip` (with this README as `README.txt`) and `dist\gta1.apworld`. Game addresses: `src/gta1.cpp`.
 
 **Testing aids**: empty file next to the ASI:
 - `GTA1Plus.shot`: save next frame as BMP
@@ -124,5 +138,7 @@ Visual Studio 2022, `GTA1Plus.sln`, **Release | x86**:
 ## Credits
 
 GTA1Plus by MoeRonimoe.  
+Archipelago support by Rando, with [APCpp](https://github.com/randomcodegen/APCpp) by N00byKing (LGPL 2.1).  
+Library licenses: `scripts\GTA1Plus_licenses.txt` (source: `third_party/LICENSES.txt`).  
 ASI conventions from the Ultimate ASI Loader by ThirteenAG.  
 Grand Theft Auto (c) 1997 DMA Design / Rockstar Games. Fan project, not affiliated with Rockstar Games.

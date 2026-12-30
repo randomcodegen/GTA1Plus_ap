@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -178,6 +179,9 @@ namespace gta1
         uintptr_t PickPrevCheck = 0, PickNextCheck = 0;
 
         uintptr_t ScriptDispatch = 0; // jmp [Befehl*4+ScriptJumps] im Interpreter
+        uintptr_t PowerupSpawn = 0;   // POWERUP_ON: cdecl (type, ammo, x, y, z) in 1/65536 world pixels (64 pixels = 1 block)
+        uintptr_t DoorOpen = 0;       // OPEN_DOOR: cdecl (door index)
+        uintptr_t ObjectPos = 0;      // cdecl (object line, &x, &y, &z, &rot) in world pixels
         uintptr_t ScriptJumps = 0;
         // Register an dieser Stelle (3 ebx, 6 esi, 7 edi / 1 ecx, 5 ebp): 1.0.0.1 ebx = Befehl, ecx = Zeile;
         // London edi, ebp; Classics esi, ebp
@@ -185,12 +189,14 @@ namespace gta1
         uintptr_t ScriptSurvive = 0;  // Befehl SURVIVE
         uintptr_t ScriptProc = 0, ScriptState = 0, ScriptActive = 0, ScriptObjSlot = 0, ScriptObjects = 0;
         uintptr_t ScriptLines = 0;     // 5000 Zeilen zu 22 Byte (ScriptLine), SURVIVE zählt darin herunter
+        uintptr_t ScriptLabels = 0;    // label -> script line (int16)
         uintptr_t ScriptProcBlock = 0; // Tabellen je Prozess (aktuelle Zeile, Verkettung ...), 0x4A0 Byte
         uintptr_t Triggers = 0;        // 210 Einträge zu 29 Byte, +0 Zustand (1 an, 4 aus): ENABLE/DISABLE z.B. auf
                                        // Telefongruppen (1.0.0.1: 0x48AB30 / 0x48AB90)
 
         // Spielerwerte (Spieler 0, weitere im Abstand PlayerStride); PlayerArmor: int16 Zahl der Rüstungen (0..3)
         uintptr_t PlayerScore = 0, PlayerMultiplier = 0, PlayerJailCard = 0, PlayerLives = 0, PlayerAmmo = 0, PlayerArmor = 0;
+        uintptr_t PlayerWanted = 0;   // int32 cop level, the heads in the HUD
 
         // Zeichenpuffer: das Spiel schreibt Welt und HUD direkt in den Speicher der aktiven MGL-Seite und legt
         // Zeiger und Zeilenlänge nach jedem Seitenwechsel hier ab (1.0.0.1: 0x42F890)
@@ -288,6 +294,27 @@ namespace gta1
         uintptr_t CrateCreate = 0, CratePickup = 0, CratePickupDone = 0;
         int       CrateCreateLen = 0, CratePickupLen = 0;
         uint8_t   CratePickupType = 0, CratePickupAmount = 0, CratePickupPlayer = 0;
+        int8_t    CratePickupSlot = -1;   // register with the entry's offset in CrateTable, -1 = unknown
+        // "May the player take it?" (lea ecx,[type-1] / cmp ecx,0Bh / ja refuse, ebx = entry):
+        // CrateMayTake = the take path, CrateRefuse = the ja target
+        uintptr_t CrateMayCheck = 0, CrateMayTake = 0, CrateRefuse = 0;
+        uintptr_t CrateSkip = 0;   // next crate, this one stays (al = 0 after the type check)
+        uintptr_t CrateOpen = 0;   // cdecl (x, y fixed point): breaks the crate at (x,y) open (shot, explosion, car)
+        uintptr_t CrateCarSoundCall = 0, PlaySound3D = 0;   // a car that hit a crate plays its break sound after CrateOpen
+        // the game's function that gives a player the item of the crate at exactly (x, y)
+        // cdecl (player, x, y, 0), see GiveCrate
+        uintptr_t CratePickupFn = 0;
+        // MPHONE asks MPhoneNear(player, x, y, z, 15) whether the player is near its phones, far = phones off
+        uintptr_t MPhoneNearCall = 0, MPhoneNear = 0, CarByHandle = 0;
+        // MPHONE per phone: rings it (PhoneState h,3), adds its arrow, answers when PlayerAt(player, x, y) (pixels)
+        uintptr_t PhoneRingCall = 0, PhoneArrowCall = 0, PhoneArrowAdd = 0, PhoneAnswerCall = 0, PlayerAt = 0;
+        uintptr_t KillProc = 0;   // ends a script process (as RESET does for the others, 0x4748F0)
+        uintptr_t ArrowPosCall = 0, ArrowPos = 0, ArrowOff = 0;   // ARROW <object> (0x479450) aims the mission arrow at a position
+        uintptr_t BriefShowCall = 0, BriefShow = 0;   // BRIEF (0x475D30) shows its text
+        // Level menu, used by LevelSelectHook. LevelSelect(keys) draws it and reads the keys each frame.
+        // MenuMode 0 = single player, MenuDemo set = only the first level
+        uintptr_t LevelSelectCall = 0, LevelSelect = 0, MenuTable = 0, MenuCities = 0, MenuMode = 0, MenuPage = 0;
+        uintptr_t MenuPlayer = 0, MenuChoice = 0, MenuDemo = 0, MenuSprites = 0, MenuFrames = 0;
         uintptr_t PlayerWeapon = 0;   // int32 aktuelle Waffe (Munition je Waffe w bei PlayerAmmo + w - 1)
         // Zerstörte Kiste öffnen: Sprungtabelle nach Typ, Eintrag CrateOpenSlot für Typ 5 zeigt auf "kein Inhalt".
         // Inhalt = Objekt (Pistole 0x4E .. Flammenwerfer 0x51, gestrichene Brandbombe 0x52: roter Kanister).
@@ -382,11 +409,19 @@ namespace gta1
         a.NotEnglish = 0x4201B0; a.PickPrevCheck = 0x40991E; a.PickNextCheck = 0x409976;
         // Missionsskript (mission.ini): 0x482250 führt eine Zeile des laufenden Prozesses aus
         a.ScriptDispatch = 0x4822EA; a.ScriptJumps = 0x487FDC; a.ScriptSurvive = 0x476120;
+        a.PowerupSpawn = 0x40BD60; a.ObjectPos = 0x474CC0;   // as POWERUP_ON does in 0x47DEB0
+        a.DoorOpen = 0x48A390;   // as OPEN_DOOR does in 0x47E9FD
+        a.MPhoneNearCall = 0x477312; a.MPhoneNear = 0x48EA10; a.CarByHandle = 0x4950B0;   // MPHONE 0x4771B0
+        a.PhoneRingCall = 0x477275; a.PhoneArrowCall = 0x477281; a.PhoneArrowAdd = 0x48EFE0;
+        a.PhoneAnswerCall = 0x477469; a.PlayerAt = 0x48E940;
+        a.ArrowPosCall = 0x4794E4; a.ArrowPos = 0x46BEE0; a.ArrowOff = 0x46BF80;
+        a.BriefShowCall = 0x475DB6; a.BriefShow = 0x48EC30; a.KillProc = 0x4748F0;
         a.ScriptProc = 0x736A08; a.ScriptState = 0x6DB660; a.ScriptActive = 0x6FB768;
         a.ScriptObjSlot = 0x6DB768; a.ScriptObjects = 0x6796F8;
-        a.ScriptLines = 0x6FBC08; a.ScriptProcBlock = 0x6FB768; a.Triggers = 0x7386A0;
+        a.ScriptLines = 0x6FBC08; a.ScriptProcBlock = 0x6FB768; a.Triggers = 0x7386A0; a.ScriptLabels = 0x7169C8;
         a.PlayerScore = 0x6576B8; a.PlayerMultiplier = 0x6576BC; a.PlayerJailCard = 0x6576BE;
         a.PlayerLives = 0x65774C; a.PlayerAmmo = 0x657718; a.PlayerArmor = 0x657758;   // Rüstung weniger 0x464B90
+        a.PlayerWanted = 0x657714;                                 // set 0x462360, bribe clears it 0x4622D0
         a.DrawBits = 0x737034; a.DrawPitch = 0x5F3AB4; a.DrawBytes = 0x5F3AB8; a.DrawWidth = 0x5F5560; a.DrawHeight = 0x5F5564;
         a.BulletHit = 0x425065; a.BulletHitSkip = 0x425108;
         a.PunchHit[0] = 0x44ED70; a.PunchReg[0] = 5; a.PunchHit[1] = 0x44EE01; a.PunchReg[1] = 7;
@@ -414,6 +449,14 @@ namespace gta1
         a.CrateCreate = 0x40BD60; a.CrateCreateLen = 6;            // push ebx / mov edx,-1; Tabelle 0x4CB8D8
         a.CratePickup = 0x40C19B; a.CratePickupLen = 6; a.CratePickupDone = 0x40C458;   // in 0x40C0B0
         a.CratePickupType = 5; a.CratePickupAmount = 7; a.CratePickupPlayer = 6;   // ebp, edi, esi
+        a.CratePickupSlot = 3;                                     // ebx
+        a.CrateMayCheck = 0x40C0EF; a.CrateMayTake = 0x40C177; a.CrateRefuse = 0x40C151; a.CrateSkip = 0x40C157; a.CrateOpen = 0x40BE30;
+        a.CrateCarSoundCall = 0x439E14; a.PlaySound3D = 0x457D30;   // (x, y, z, sound), car hits crate 0x439DED
+        a.CratePickupFn = 0x40C0B0;
+        a.LevelSelectCall = 0x406AF7; a.LevelSelect = 0x407A60;   // availability from the profile: 0x4078B0
+        a.MenuTable = 0x4CB864; a.MenuCities = 0x4CA9A8; a.MenuMode = 0x4BEDBC; a.MenuPage = 0x4BEDB0;
+        a.MenuPlayer = 0x4CAE70; a.MenuChoice = 0x4CAC1F; a.MenuDemo = 0x6552CC;
+        a.MenuSprites = 0x57E838; a.MenuFrames = 0x4BF018;   // ids at 0x407F97 ff.
         a.PlayerWeapon = 0x65771E;                                 // Waffenwechsel 0x462440 / 0x4623E0
         a.CrateOpenSlot = 0x40BF9C; a.CrateOpenJoin = 0x40BEF4;   // Kiste öffnen 0x40BE30, Tabelle 0x40BF8C
         // Figur trifft Objekt 0x44D380 (Tabelle 0x44D758, Art - 6), Fahrzeug trifft Objekt 0x4399C9 (0x439FC4),
@@ -785,6 +828,7 @@ namespace gta1
     static uint16_t LineCommand(const uint8_t* line) { uint16_t c; memcpy(&c, line, 2); return c; }
     static int32_t& Field(uint8_t* line, LineField f) { return *reinterpret_cast<int32_t*>(line + L.LineFields + f * 4); }
     static int32_t Field(const uint8_t* line, LineField f) { int32_t v; memcpy(&v, line + L.LineFields + f * 4, 4); return v; }
+    constexpr int kScriptLines = 5000;   // size of the game's script table
     static uint8_t* LineAt(int index) { return reinterpret_cast<uint8_t*>(A.ScriptLines + index * L.LineSize); }
 
     static bool s_supported = false;
@@ -796,6 +840,7 @@ namespace gta1
     static std::string s_mapPath;
     static std::string s_missionPath;   // Missionsskript des Levels (mission.ini, London: uk/missuk.ini)
     static volatile unsigned s_mapGen = 0;
+    static int s_idleArrow = -2;   // SetIdleArrow: object line, -1 none, -2 missions have no lock of their own
     static volatile unsigned s_levelLoads = 0;
 
     static HANDLE (WINAPI* s_origCreateFileA)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE) = nullptr;
@@ -1207,6 +1252,13 @@ namespace gta1
     namespace
     {
         void RestoreTimerPatch();
+        int OpenPhone(int obj, float x, float y);
+        int StoryBoothPhone();
+        int OpenBoothPhone();
+        bool StoryLevel();
+        int IdleArrow();
+        bool s_skipArrow = false;   // the ARROW that runs now leaves the arrow as it is
+        bool s_skipBrief = false;   // the BRIEF that runs now shows nothing
     }
 
     static uint8_t* PlayerPedStruct();
@@ -1384,6 +1436,42 @@ namespace gta1
         return (double)ticks / (double)freq.QuadPart;
     }
 
+    static bool (*s_menuPaused)() = nullptr;
+
+    // seconds per frame: MaxFps, else the screen's refresh rate
+    static double FrameInterval()
+    {
+        static double s_screen = 0;
+        if (!s_screen)
+        {
+            DEVMODEW dm = {};
+            dm.dmSize = sizeof(dm);
+            const DWORD hz = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) ? dm.dmDisplayFrequency : 0;
+            s_screen = 1.0 / (hz > 1 ? hz : 60);
+            LOG("In-between frames: display %u Hz", hz);
+        }
+        return s_maxFps > 0 ? 1.0 / s_maxFps : s_screen;
+    }
+
+    // paused, only the game loop draws: run it at 60 fps instead of 23 (replaces FrameWait)
+    static bool MenuFrameWait()
+    {
+        if (!s_menuPaused || *reinterpret_cast<const int*>(A.RunState) != 2 || !s_menuPaused())
+            return false;
+        static LARGE_INTEGER s_next = {};
+        const LONGLONG step = static_cast<LONGLONG>(1.0 / 60 / Seconds(1));
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        s_next.QuadPart = now.QuadPart - s_next.QuadPart > step ? now.QuadPart + step : s_next.QuadPart + step;
+        while (now.QuadPart < s_next.QuadPart)
+        {
+            YieldProcessor();
+            QueryPerformanceCounter(&now);
+        }
+        *reinterpret_cast<volatile int32_t*>(A.TickCounter) = 0;   // what FrameWait does at the beat
+        return true;
+    }
+
     // replaces the main loop's FrameWait, after simulation and camera:
     // draw in-between frames until the next game tick
     static void SmoothFrames(int ticks)
@@ -1397,16 +1485,8 @@ namespace gta1
         SetFlipNoWait(can);
         if (can && s_havePrev && s_prevLevel == s_levelLoads && s_frameStart.QuadPart)
         {
-            static double s_screen = 0, s_cost = 0.005;
-            if (!s_screen)
-            {
-                DEVMODEW dm = {};
-                dm.dmSize = sizeof(dm);
-                const DWORD hz = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) ? dm.dmDisplayFrequency : 0;
-                s_screen = 1.0 / (hz > 1 ? hz : 60);
-                LOG("In-between frames: display %u Hz", hz);
-            }
-            const double interval = s_maxFps > 0 ? 1.0 / s_maxFps : s_screen;
+            static double s_cost = 0.005;
+            const double interval = FrameInterval();
             // while blending, steps follow an exact clock instead of the game's 70 Hz tick counter,
             // so in-between frames land where they are planned:
             // s_frameStart is the beat of this step
@@ -1453,7 +1533,8 @@ namespace gta1
             s_capture = true;
             return;
         }
-        reinterpret_cast<void(__cdecl*)(int)>(A.FrameWait)(ticks);
+        if (!MenuFrameWait())
+            reinterpret_cast<void(__cdecl*)(int)>(A.FrameWait)(ticks);
         QueryPerformanceCounter(&s_frameStart);
         s_capture = can;   // RenderHook records sprites and camera of the real frame that follows now
     }
@@ -1476,7 +1557,8 @@ namespace gta1
             return;
         }
         SetFlipNoWait(false);
-        reinterpret_cast<void(__cdecl*)(int)>(A.FrameWait)(ticks);
+        if (!MenuFrameWait())
+            reinterpret_cast<void(__cdecl*)(int)>(A.FrameWait)(ticks);
     }
 
     static void __cdecl RenderHook()
@@ -1634,6 +1716,8 @@ namespace gta1
                     strcpy_s(full, name);
                 EnterCriticalSection(&s_mapLock);
                 ++s_levelLoads; // auch dieselbe Karte wird bei jedem Levelstart neu gelesen
+                // leave arrow to vanilla code until we have a new target
+                s_idleArrow = -2;
                 if (_stricmp(s_mapPath.c_str(), full) != 0)
                 {
                     s_mapPath = full;
@@ -1674,6 +1758,174 @@ namespace gta1
         return false;
     }
 
+    static int (*s_levelGate)(int section, bool start) = nullptr;
+
+    // mission_lock: lock active MPHONE (set just before it in OnScriptCommand)
+    static bool s_mphoneLocked = false;
+
+    static char __cdecl MPhoneNearHook(int player, int x, int y, int z, int range)
+    {
+        return s_mphoneLocked ? 0 : reinterpret_cast<char(__cdecl*)(int, int, int, int, int)>(A.MPhoneNear)(player, x, y, z, range);
+    }
+
+    // mission_lock per mission: the locked phones of the MPHONE that runs now, while others of its group are open
+    static struct
+    {
+        int count = 0;
+        int line[8];
+        int32_t handle[8];
+        float x[8], y[8];   // blocks
+    } s_lockedPhones;
+    static bool s_phoneHooks = false;
+    static bool (*s_phoneGate)(int, bool) = nullptr;   // SetMissionGate
+
+    static int LockedPhone(int32_t handle)
+    {
+        for (int k = 0; k < s_lockedPhones.count; ++k)
+            if (s_lockedPhones.handle[k] == handle)
+                return k;
+        return -1;
+    }
+
+    static void __cdecl PhoneRingHook(int32_t handle, int32_t state)
+    {
+        reinterpret_cast<void(__cdecl*)(int32_t, int32_t)>(A.PhoneState)(handle, LockedPhone(handle) >= 0 ? 1 : state);   // 1: silent
+    }
+
+    static void __cdecl PhoneArrowHook(int32_t handle)
+    {
+        if (LockedPhone(handle) < 0)
+            reinterpret_cast<void(__cdecl*)(int32_t)>(A.PhoneArrowAdd)(handle);
+    }
+
+    static int __cdecl PhoneAnswerHook(int32_t player, int32_t x, int32_t y)
+    {
+        const int at = reinterpret_cast<int(__cdecl*)(int32_t, int32_t, int32_t)>(A.PlayerAt)(player, x, y);
+        if (static_cast<int16_t>(at))
+            for (int k = 0; k < s_lockedPhones.count; ++k)
+                if (std::fabs(x / 64.0f - s_lockedPhones.x[k]) < 0.5f && std::fabs(y / 64.0f - s_lockedPhones.y[k]) < 0.5f)
+                {
+                    if (s_phoneGate)
+                        s_phoneGate(s_lockedPhones.line[k], true);   // tells why locked
+                    return 0;
+                }
+        return at;
+    }
+
+    static int __cdecl BriefShowHook(int32_t data, int32_t score, int32_t c)
+    {
+        return s_skipBrief ? 0 : reinterpret_cast<int(__cdecl*)(int32_t, int32_t, int32_t)>(A.BriefShow)(data, score, c);
+    }
+
+    static void __cdecl ArrowPosHook(int32_t x, int32_t y, int32_t z)
+    {
+        if (s_skipArrow)
+        {
+            s_skipArrow = false;
+            return;
+        }
+        // mission_lock: game points at a booth where every phone is locked.
+        // Instead, point to an open phone, else to open mission spot or car, else turn arrow off
+        if (OpenPhone(-1, (int16_t)x / 64.0f, (int16_t)y / 64.0f) == -1)
+        {
+            float px, py;
+            if (const int other = StoryBoothPhone() >= 0 ? StoryBoothPhone() : OpenBoothPhone(); other >= 0 && ScriptPhonePos(other, px, py))
+            {
+                x = (int32_t)(px * 64);
+                y = (int32_t)(py * 64);
+            }
+            else if (const int spot = IdleArrow(); spot >= 0 && A.ObjectPos)
+            {
+                int32_t rot;
+                reinterpret_cast<void(__cdecl*)(int, int32_t*, int32_t*, int32_t*, int32_t*)>(A.ObjectPos)(spot, &x, &y, &z, &rot);
+            }
+            else
+                return reinterpret_cast<void(__cdecl*)()>(A.ArrowOff)();
+        }
+        // the arrow already points there: aiming it again would pull it back to the player every few ticks
+        // and restart its slide toward the target (0x677F28)
+        const uint8_t* t = reinterpret_cast<const uint8_t*>(A.ArrowMain);
+        if (*reinterpret_cast<const int32_t*>(A.ArrowMainOn) && *reinterpret_cast<const int32_t*>(t) == 1 &&
+            *reinterpret_cast<const uint32_t*>(t + 6) == (uint32_t)(int16_t)x << 16 &&
+            *reinterpret_cast<const uint32_t*>(t + 10) == (uint32_t)(int16_t)y << 16)
+            return;
+        reinterpret_cast<void(__cdecl*)(int32_t, int32_t, int32_t)>(A.ArrowPos)(x, y, z);
+    }
+
+    // Level menu: only show open levels
+    static void __cdecl LevelSelectHook(int keys)
+    {
+        // a city in MenuTable: +4 level count, +5 level numbers, +9 mission.ini sections, +0x15 names, +0x25 last open level
+        constexpr int kEntry = 0x26, kIcon[3] = { 3, 0, 2 };
+        uint8_t* table = *reinterpret_cast<uint8_t**>(A.MenuTable);
+        int slotCity[3] = { 0, 1, 2 }, slots = 0;
+        if (s_levelGate && table && !*reinterpret_cast<int32_t*>(A.MenuMode) && !*reinterpret_cast<uint8_t*>(A.MenuDemo) &&
+            s_levelGate(1, false) >= 0)
+        {
+            static uint8_t s_orig[3 * kEntry];   // the table as the game set it up, rebuilt from each frame
+            static bool s_saved = false;
+            if (!s_saved)
+                memcpy(s_orig, table, sizeof(s_orig));
+            s_saved = true;
+            uint8_t rebuilt[3 * kEntry];
+            memcpy(rebuilt, s_orig, sizeof(rebuilt));
+            for (int c = 0; c < 3; ++c)
+            {
+                const uint8_t* o = s_orig + c * kEntry;
+                uint8_t* e = rebuilt + slots * kEntry;
+                memcpy(e, o, kEntry);
+                int n = 0;
+                for (int l = 0; l < std::min<int>(o[4], 4); ++l)
+                {
+                    int16_t section;
+                    memcpy(&section, o + 9 + l * 2, 2);
+                    if (!s_levelGate(section, false))
+                        continue;
+                    e[5 + n] = o[5 + l];
+                    memcpy(e + 9 + n * 2, o + 9 + l * 2, 2);
+                    memcpy(e + 0x15 + n * 4, o + 0x15 + l * 4, 4);
+                    ++n;
+                }
+                if (!n)
+                    continue;
+                e[4] = static_cast<uint8_t>(n);
+                e[0x25] = static_cast<uint8_t>(n - 1);
+                slotCity[slots++] = c;
+            }
+            memcpy(table, rebuilt, sizeof(rebuilt));
+            *reinterpret_cast<int16_t*>(A.MenuCities) = static_cast<int16_t>(std::max(slots - 1, 0));   // none open until the items arrive
+
+            const uintptr_t choice = A.MenuChoice + *reinterpret_cast<int8_t*>(A.MenuPlayer) * 79 +
+                                     *reinterpret_cast<int32_t*>(A.MenuPage) * 4;
+            int32_t& city = *reinterpret_cast<int32_t*>(choice);
+            int32_t& level = *reinterpret_cast<int32_t*>(choice + 8);
+            city = std::clamp(city, 0, std::max(slots - 1, 0));
+            level = std::clamp(level, 0, std::max<int>(static_cast<int8_t>(table[city * kEntry + 0x25]), 0));
+            int16_t section;
+            memcpy(&section, table + city * kEntry + 9 + level * 2, 2);
+            if (!slots || !s_levelGate(section, (keys & 0x10) != 0))
+                keys &= ~0x10;
+        }
+        // each screen position shows the picture of the city now listed there
+        uint32_t* sprites = reinterpret_cast<uint32_t*>(A.MenuSprites);
+        int32_t* frames = reinterpret_cast<int32_t*>(A.MenuFrames);
+        uint32_t savedSprite[4];
+        int32_t savedFrame[4];
+        if (slots)
+            for (int id : kIcon)
+                savedSprite[id] = sprites[id], savedFrame[id] = frames[id];
+        for (int k = 0; k < slots; ++k)
+            sprites[kIcon[k]] = savedSprite[kIcon[slotCity[k]]], frames[kIcon[k]] = savedFrame[kIcon[slotCity[k]]];
+        reinterpret_cast<void(__cdecl*)(int)>(A.LevelSelect)(keys);
+        for (int k = 0; k < slots; ++k)
+            savedFrame[kIcon[slotCity[k]]] = frames[kIcon[k]];
+        if (slots)
+            for (int id : kIcon)
+                sprites[id] = savedSprite[id], frames[id] = savedFrame[id];
+    }
+
+    void SetLevelGate(int (*gate)(int section, bool start)) { s_levelGate = gate; }
+
     // "call/jmp rel32" auf target umbiegen, sofern die Stelle in dieser Version bekannt ist
     static bool Redirect(uintptr_t site, uint8_t op, uintptr_t target, void* hook)
     {
@@ -1709,6 +1961,19 @@ namespace gta1
             LOG("Zeichen-Hook %s - kein Seitwärtslaufen und keine Portraitfarben", A.RenderCall ? "fehlgeschlagen" : "für diese Version noch nicht verfügbar");
         else if (A.FrameWaitCall)
             s_waitHooked = Redirect(A.FrameWaitCall, 0xE8, A.FrameWait, reinterpret_cast<void*>(&FrameWaitHook));
+        if (A.MPhoneNearCall && !Redirect(A.MPhoneNearCall, 0xE8, A.MPhoneNear, reinterpret_cast<void*>(&MPhoneNearHook)))
+            LOG("MPHONE hook failed - Archipelago can't lock missions");
+        s_phoneHooks = A.PhoneRingCall && Redirect(A.PhoneRingCall, 0xE8, A.PhoneState, reinterpret_cast<void*>(&PhoneRingHook)) &&
+                       Redirect(A.PhoneArrowCall, 0xE8, A.PhoneArrowAdd, reinterpret_cast<void*>(&PhoneArrowHook)) &&
+                       Redirect(A.PhoneAnswerCall, 0xE8, A.PlayerAt, reinterpret_cast<void*>(&PhoneAnswerHook));
+        if (A.PhoneRingCall && !s_phoneHooks)
+            LOG("Phone hooks failed - per mission locks close whole phone groups");
+        if (A.ArrowPosCall && !Redirect(A.ArrowPosCall, 0xE8, A.ArrowPos, reinterpret_cast<void*>(&ArrowPosHook)))
+            LOG("Arrow hook failed - a repeated ARROW pulls the arrow back to the player");
+        if (A.BriefShowCall && !Redirect(A.BriefShowCall, 0xE8, A.BriefShow, reinterpret_cast<void*>(&BriefShowHook)))
+            LOG("Brief hook failed - a booth phone always names its first mission");
+        if (A.LevelSelectCall && !Redirect(A.LevelSelectCall, 0xE8, A.LevelSelect, reinterpret_cast<void*>(&LevelSelectHook)))
+            LOG("Level menu hook failed - Archipelago can't lock levels");
         if (A.PedFireCall && !Redirect(A.PedFireCall, 0xE8, A.PedFire, reinterpret_cast<void*>(&PedFireHook)))
             LOG("Schuss-Hook fehlgeschlagen - beim Seitwärtslaufen wird in Laufrichtung geschossen");
 
@@ -1754,6 +2019,9 @@ namespace gta1
         return false;
     }
     bool InGame() { return s_supported && s_hudCount && GetTickCount() - s_lastHud < 500; }
+
+    static unsigned s_scriptLevel = ~0u;   // level whose script ran its first command
+    bool ScriptStarted() { return s_scriptLevel == s_levelLoads; }
 
     // Position dessen, was der Spieler steuert (Auto, Zug, Fußgänger ...) bzw. nullptr
     static const GtaPos* ControlledPos(int player, int& type)
@@ -3003,19 +3271,76 @@ namespace gta1
         CrateCreate_t s_crateCreate = nullptr;
         void (*s_crateConvert)(int&, int&, int, int) = nullptr;
         void (*s_cratePicked)(int, int) = nullptr;
+        void (*s_watchPlaced)(int, int, int, int, int) = nullptr;
+        bool (*s_watchPicked)(int, int, int, int, int) = nullptr;
+        int (*s_watchClaim)(int, int) = nullptr;
+        uint8_t s_skipEffect = 0, s_claimed = 0, s_refused = 0; // read by the pickup stubs
+        bool s_giving = false;  // GiveCrate runs the pickup
 
         int32_t __cdecl CrateCreateHook(int32_t type, int32_t amount, int32_t x, int32_t y, int32_t z)
         {
+            const int32_t index = A.ScriptLine ? *reinterpret_cast<const int32_t*>(A.ScriptLine) : -1;
+            const uint8_t* line = index >= 0 && index < kScriptLines ? LineAt(index) : nullptr;
+            const bool powerupOn = line && LineCommand(line) == 64;
+            // a retried mission places its reward crates again: skip a crate if one is already at this position.
+            // CrateTable has 256 entries of 0x1C bytes: e[0] x, e[1] y, e[3] object (-1 = entry is free)
+            for (int i = 0; powerupOn && A.CrateTable && i < 256; ++i)
+                if (const int32_t* e = reinterpret_cast<const int32_t*>(A.CrateTable + i * 0x1C); e[3] != -1 && e[0] == x && e[1] == y)
+                {
+                    LOG("POWERUP_ON %d: a crate already sits at %d,%d, none added", (int)Field(line, FObj), x >> 22, y >> 22);
+                    return 1;
+                }
+            if (s_watchPlaced)
+            {
+                // POWERUP_ON names the crate's object line, anything else (saves, mod code) places an unnamed one
+                const int obj = powerupOn ? Field(line, FObj) : -1;
+                s_watchPlaced(obj, type, amount, x >> 22, y >> 22);
+            }
             if (s_crateConvert)
                 s_crateConvert(type, amount, x, y);
             return s_crateCreate(type, amount, x, y, z);
         }
 
-        void __cdecl CratePicked(int player, int amount)
+        void __cdecl CrateTaken(int player, int type, int amount, int slot)
         {
-            if (s_cratePicked)
+            const int32_t* e = slot >= 0 ? reinterpret_cast<const int32_t*>(A.CrateTable + slot) : nullptr;
+            const bool taken = !s_giving && s_watchPicked && s_watchPicked(player, type, amount, e ? e[0] >> 22 : -1, e ? e[1] >> 22 : -1);
+            if (type == 5 && !taken && s_cratePicked)
                 s_cratePicked(player, amount);
+            s_skipEffect = taken || type == 5;
         }
+
+        void(__cdecl* s_crateOpen)(int32_t, int32_t) = nullptr;
+        bool s_openRefused = false;   // the last crate that was hit is locked, so it did not break
+
+        // something hit a crate: a locked one (s_watchClaim returns -1) does not break open
+        void __cdecl CrateOpenHook(int32_t x, int32_t y)
+        {
+            s_openRefused = s_watchClaim && s_watchClaim(x >> 22, y >> 22) < 0;
+            if (!s_openRefused)
+                s_crateOpen(x, y);
+        }
+
+        // no breaking sound for a locked crate, a car pushing against it would play the sound every frame
+        int32_t __cdecl CrateCarSoundHook(int32_t x, int32_t y, int32_t z, int32_t sound)
+        {
+            return s_openRefused ? 0 : reinterpret_cast<int32_t(__cdecl*)(int32_t, int32_t, int32_t, int32_t)>(A.PlaySound3D)(x, y, z, sound);
+        }
+
+        void __cdecl CrateClaim(const int32_t* entry)
+        {
+            const int claim = s_giving ? 1 : s_watchClaim ? s_watchClaim(entry[0] >> 22, entry[1] >> 22) : 0;
+            s_claimed = claim > 0;
+            s_refused = claim < 0 && A.CrateSkip;
+        }
+    }
+
+    void WatchCrates(void (*placed)(int, int, int, int, int), bool (*picked)(int, int, int, int, int),
+                     int (*claim)(int, int))
+    {
+        s_watchPlaced = placed;
+        s_watchPicked = picked;
+        s_watchClaim = claim;
     }
 
     bool FirebombAvailable()
@@ -3052,19 +3377,29 @@ namespace gta1
         c.Byte(0xE9); c.Rel32(A.CrateCreate + len);
         s_crateCreate = reinterpret_cast<CrateCreate_t>(createStub);
 
-        // Typ 5: Rückruf, dann die Originalbefehle (Classics gleicht dazwischen den Stapel aus) und ans Ende ohne Wirkung
+        // runs whenever a player picks up a crate item: 
+        // calls CrateTaken, which decides if the game still gives the item.
+        // it does not for Archipelago checks (the item comes from the server) 
+        // and firebombs (type 5, unlocked by the mod)
         Emitter e{ pickStub };
-        e.Byte(0x83); e.Byte(0xF8 + A.CratePickupType); e.Byte(0x05);   // cmp Typ,5
-        e.Byte(0x75); e.Byte(static_cast<uint8_t>(17 + plen));          // jne: wie das Spiel
         e.Byte(0x60);                                                   // pushad
-        e.Byte(0x50 + A.CratePickupAmount);                             // push Menge
-        e.Byte(0x50 + A.CratePickupPlayer);                             // push Spieler
-        e.Byte(0xE8); e.Rel32(reinterpret_cast<uintptr_t>(&CratePicked));
-        e.Byte(0x83); e.Byte(0xC4); e.Byte(0x08);
+        if (A.CratePickupSlot >= 0)
+            e.Byte(static_cast<uint8_t>(0x50 + A.CratePickupSlot));    // push slot
+        else
+        {
+            e.Byte(0x6A); e.Byte(0xFF);                                 // push -1
+        }
+        e.Byte(0x50 + A.CratePickupAmount);                             // push amount
+        e.Byte(0x50 + A.CratePickupType);                               // push type
+        e.Byte(0x50 + A.CratePickupPlayer);                             // push player
+        e.Byte(0xE8); e.Rel32(reinterpret_cast<uintptr_t>(&CrateTaken));
+        e.Byte(0x83); e.Byte(0xC4); e.Byte(0x10);
         e.Byte(0x61);                                                   // popad
-        e.Bytes(pick, plen);
-        e.Byte(0xE9); e.Rel32(A.CratePickupDone);
-        e.Bytes(pick, plen);                                            // wie im Spiel
+        e.Byte(0x80); e.Byte(0x3D); e.Dword(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&s_skipEffect))); e.Byte(0);
+        e.Byte(0x74); e.Byte(static_cast<uint8_t>(plen + 5));           // s_skipEffect is 0: jump to "the game gives the item"
+        e.Bytes(pick, plen);                                            // the replaced game code, in Classics it also cleans up the stack
+        e.Byte(0xE9); e.Rel32(A.CratePickupDone);                       // skip giving the item
+        e.Bytes(pick, plen);                                            // the game gives the item
         e.Byte(0xE9); e.Rel32(A.CratePickup + plen);                    // weiter mit dem ja
         // Öffnen: statt "kein Inhalt" den Kanister (Objekt 0x52) hinlegen, wie die Waffen ihr Symbol
         uint8_t* openStub = A.CrateOpenSlot ? AllocStub(48) : nullptr;
@@ -3105,6 +3440,47 @@ namespace gta1
             weaponCase[i] = b[-4];
             if (b[-3] != b[-4] || b[-2] != b[-4] || b[-1] != b[-4] || b[0] == b[-4])
                 return false;
+        }
+        // game leaves an item on the ground if the player has no use for it, for example ammo at 99.
+        // items of Archipelago checks can always be picked up (s_claimed), items of locked crates never (s_refused)
+        static const uint8_t kMayCheck[] = { 0x8D, 0x4D, 0xFF, 0x83, 0xF9, 0x0B, 0x77 };
+        uint8_t* may = reinterpret_cast<uint8_t*>(A.CrateMayCheck);
+        uint8_t* mayStub = may && !memcmp(may, kMayCheck, sizeof(kMayCheck)) ? AllocStub(64) : nullptr;   // 54 bytes
+        if (mayStub)
+        {
+            Emitter m{ mayStub };
+            m.Byte(0x60);                                               // pushad
+            m.Byte(0x53);                                               // push ebx (entry)
+            m.Byte(0xE8); m.Rel32(reinterpret_cast<uintptr_t>(&CrateClaim));
+            m.Byte(0x83); m.Byte(0xC4); m.Byte(0x04);
+            m.Byte(0x61);                                               // popad
+            m.Byte(0x80); m.Byte(0x3D); m.Dword(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&s_claimed))); m.Byte(0);
+            m.Byte(0x0F); m.Byte(0x85); m.Rel32(A.CrateMayTake);        // jne take
+            if (A.CrateSkip)
+            {
+                m.Byte(0x80); m.Byte(0x3D); m.Dword(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&s_refused))); m.Byte(0);
+                m.Byte(0x0F); m.Byte(0x85); m.Rel32(A.CrateSkip);       // jne skip
+            }
+            m.Bytes(may, 6);                                            // lea / cmp
+            m.Byte(0x0F); m.Byte(0x87); m.Rel32(A.CrateRefuse);         // ja refuse
+            m.Byte(0xE9); m.Rel32(A.CrateMayCheck + 8);
+        }
+        if (mayStub && !PatchJump(A.CrateMayCheck, 0xE9, mayStub, 8))
+            return false;
+        // Open: the first 10 bytes (push ebx / mov eax,table / mov ecx,[esp+8]) move into a stub
+        static const uint8_t kOpenStart[] = { 0x53, 0xB8, 0xD8, 0xB8, 0x4C, 0x00, 0x8B, 0x4C, 0x24, 0x08 };
+        uint8_t* openAt = reinterpret_cast<uint8_t*>(A.CrateOpen);
+        uint8_t* crateOpenStub = openAt && !memcmp(openAt, kOpenStart, sizeof(kOpenStart)) ? AllocStub(16) : nullptr;
+        if (crateOpenStub)
+        {
+            Emitter k{ crateOpenStub };
+            k.Bytes(openAt, sizeof(kOpenStart));
+            k.Byte(0xE9); k.Rel32(A.CrateOpen + sizeof(kOpenStart));
+            s_crateOpen = reinterpret_cast<void(__cdecl*)(int32_t, int32_t)>(crateOpenStub);
+            if (!PatchJump(A.CrateOpen, 0xE9, reinterpret_cast<const uint8_t*>(&CrateOpenHook), sizeof(kOpenStart)))
+                LOG("Crate open hook failed - locked crates can be broken open");
+            else if (A.CrateCarSoundCall && !Redirect(A.CrateCarSoundCall, 0xE8, A.PlaySound3D, reinterpret_cast<void*>(&CrateCarSoundHook)))
+                LOG("Crate sound hook failed - a car at a locked crate plays its break sound");
         }
         s_ok = PatchJump(A.CrateCreate, 0xE9, reinterpret_cast<const uint8_t*>(&CrateCreateHook), len) &&
                PatchJump(A.CratePickup, 0xE9, pickStub, plen) &&
@@ -4057,6 +4433,7 @@ namespace gta1
     }
 
     void SetPreRenderCallback(void (*cb)()) { s_preRender = cb; }
+    void SetMenuPausedCallback(bool (*cb)()) { s_menuPaused = cb; }
     bool SmoothFramesAvailable() { return s_waitHooked; }
     bool FlipNoWait() { return s_flipNoWait; }
     void OnPump()
@@ -4316,7 +4693,7 @@ namespace gta1
 
     bool ScriptObjectHandle(int line, int32_t& type, int32_t& handle)
     {
-        if (!s_supported || !A.ScriptObjSlot || !A.ScriptObjects || line < 0 || line >= 32768 || !InGame())
+        if (!s_supported || !A.ScriptObjSlot || !A.ScriptObjects || line < 0 || line >= 32768 || !(InGame() || ScriptStarted()))
             return false;
         // Unbenutzte Zeilen verweisen auf Platz 0, der gehört aber der Zeile 0 (in Vice City ein Telefon)
         const int16_t slot = *reinterpret_cast<const int16_t*>(A.ScriptObjSlot + line * 2);
@@ -4341,6 +4718,43 @@ namespace gta1
         return true;
     }
 
+    // trigger handles armed after the level setup (unlocks, held spawn jobs)
+    static std::vector<int32_t> s_armedLater;
+
+    bool SetScriptTriggerState(int line, int state)
+    {
+        int32_t type, handle;
+        if (!A.Triggers || !ScriptObjectHandle(line, type, handle) || handle < 0 || handle >= 210)
+            return false;
+        *reinterpret_cast<int32_t*>(A.Triggers + handle * L.TriggerSize) = state;
+        if (state == 1 && std::find(s_armedLater.begin(), s_armedLater.end(), handle) == s_armedLater.end())
+            s_armedLater.push_back(handle);
+        return true;
+    }
+
+    bool ScriptPhonePos(int line, float& x, float& y)
+    {
+        if (!A.ObjectPos || line < 0 || line >= 32768)
+            return false;
+        int32_t px, py, pz, rot;   // a phone is a game object: world pixels (0x474D1A)
+        reinterpret_cast<void(__cdecl*)(int, int32_t*, int32_t*, int32_t*, int32_t*)>(A.ObjectPos)(line, &px, &py, &pz, &rot);
+        x = px / 64.0f;
+        y = py / 64.0f;
+        return x >= 0 && x < 256 && y >= 0 && y < 256;
+    }
+
+    int ScriptCarDoorLock(int line, int lock)
+    {
+        int32_t type, handle;
+        if (!A.CarByHandle || !ScriptObjectHandle(line, type, handle) || type != 0 || handle < 0 || handle >= 400)
+            return -1;
+        int32_t* door = reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*(__cdecl*)(int)>(A.CarByHandle)(handle) + 0x237);   // 0x48B720
+        const int was = *door != 0;
+        if (lock >= 0)
+            *door = lock;
+        return was;
+    }
+
     bool ScriptCarPos(int line, float& x, float& y)
     {
         constexpr int32_t kObjCar = 0;   // PARKED, auch nach PARKED_ON aus FUTURECAR
@@ -4359,21 +4773,25 @@ namespace gta1
 
     // ---- Spielregeln ([Gameplay]) ----
 
+    static void CaptureScriptCars(std::vector<uint8_t>& out);
+    static void RestoreScriptCars(const std::vector<uint8_t>& in, bool haveSaved, bool retry);
+
     namespace
     {
         // Befehlsnummern = Reihenfolge der Namenstabelle 0x4C26B8
         enum : uint16_t
         {
             CmdSurvive = 4, CmdDonowt = 17, CmdDisable = 18, CmdEnable = 19, CmdDecCount = 20,
-            CmdLockDoor = 27, CmdUnlockDoor = 28, CmdArrowOff = 36, CmdKillObj = 43, CmdKillCar = 50,
+            CmdArrow = 26, CmdLockDoor = 27, CmdUnlockDoor = 28, CmdArrowOff = 36, CmdKillObj = 43, CmdKillCar = 50,
             CmdDummyOff = 63, CmdDoorOn = 70, CmdDoorOff = 71, CmdCloseDoor = 74, CmdKillPed = 79,
             CmdBankAlarmOff = 81, CmdCancelBriefing = 91, CmdKillProcess = 96, CmdKillSideProc = 98,
             CmdPowerupOff = 100, CmdKillSpecProc = 101, CmdScoreCheck = 102, CmdIsGoalDead = 105,
             CmdMobileBrief = 111, CmdMessageBrief = 116, CmdDropWantedLevel = 119, CmdIncCount = 127,
             CmdCompare = 128, CmdReset = 129, CmdKeepThisProc = 130, CmdDeadArrested = 132,
             CmdStopFrenzy = 134, CmdKfCancelBriefing = 138, CmdKfCancelGeneral = 140,
+            CmdFrenzySet = 103, CmdPowerupDone = 133, CmdKfProcess = 141, CmdResetKf = 142, CmdKickstart = 89,
             CmdResetWithBriefs = 145, CmdRedArrowOff = 146,
-            CmdAnswer = 2, CmdMPhone = 16, CmdPedOn = 31, CmdMissionEnd = 45, CmdBrief = 15, CmdSpeechBrief = 110,
+            CmdAnswer = 2, CmdEnd = 10, CmdMPhone = 16, CmdFrenzyCheck = 104, CmdPedOn = 31, CmdMissionEnd = 45, CmdBrief = 15, CmdSpeechBrief = 110,
             CmdPBrief = 37, CmdPBriefTimed = 68, CmdFrenzyBrief = 135, CmdKfBriefTimed = 137, CmdKfBriefGeneral = 139,
         };
         // Objekttypen in der Objekttabelle (= Index der Namenstabelle 0x4C2580 minus 4)
@@ -4444,7 +4862,7 @@ namespace gta1
         // ihre "künftigen" Objekte um (PARKED_ON macht aus FUTURECAR ein Auto und überschreibt Modell und Typ).
         // Für einen neuen Versuch sichern wir beim Abheben die ganze Objekttabelle und stellen nach dem Fehlschlag
         // Zähler, umgewandelte Objekte und das Telefon wieder her.
-        constexpr int32_t kObjCounter = 12;
+        constexpr int32_t kObjCounter = 12, kObjTelephone = 7, kObjTrigger = 8, kObjCarTrigger = 25;
         constexpr DWORD   kGroupWindow = 5000;       // so lange nach dem Abheben gilt ein DISABLE als die eigene Telefongruppe
         constexpr DWORD   kOtherGroupWait = 3000;    // so lange nach einer fremden Telefongruppe auf die eigene warten
         struct PhoneGroup { int line = -1, count = 0; int32_t handles[8] = {}; };
@@ -4463,9 +4881,45 @@ namespace gta1
             std::vector<int> paid;           // Zeilen, die in diesem Versuch schon Punkte ausgezahlt haben
             DWORD otherGroupTick = 0;        // das Skript hat eine andere Telefongruppe eingeschaltet (0 = nicht)
             int otherGroup = -1;
+            int trigger = -1;                // started by this trigger (car or place), not a booth phone
+            int proc = -1, label = 0;        // its process and first label (CandidateRuns)
+            std::vector<uint8_t> cars;       // CaptureScriptCars at the start
         };
         PhoneGroup s_phones;
         MissionLog s_mission;
+        // Missions started by a trigger (LC cars, VC places): the last one armed at level start that fired.
+        // A MISSION FAILED outside a booth mission makes it s_mission, so the phones switching back on restore it the same way.
+        MissionLog s_candidate;
+        // triggers still on after the level setup. The game creates all of them switched on, the setup turns some off
+        std::vector<int32_t> s_startTriggers;
+        bool s_startTaken = false;   // the level setup is done and s_startTriggers is filled
+
+        // a mission that started before the level setup was done, because the player spawns on its trigger
+        struct
+        {
+            int trigger = -1, proc = -1, label = 0;
+            std::vector<uint8_t> first;   // object table when it fired
+            std::vector<int> objs;        // objects its process used until the setup was done
+        } s_earlyJob;
+
+        // missions that lead straight into the levels story (e.g. VC2 mission 1)
+        // a retry has to not play the story again, so at label <end> it jumps to <reopen> where the phones are switched on.
+        // <hold>: triggers the story has switched on (they stay off during the retry because they would end it)
+        struct Hold { int obj, label; };
+        struct StoryJob { int trigger, label, end, reopen; Hold hold[3]; };
+        constexpr StoryJob kStoryJobs[] = {{211, 1007, 1401, 27700, {{24010, 27200}, {24020, 27400}, {24030, 27600}}}};
+        const StoryJob* s_retryJob = nullptr;
+        int s_retryEnd = -1;          // script line where a retried story job ends
+        int LabelLine(int label);
+        
+        bool NamesLabel(uint32_t command)
+        {
+            return command == CmdKickstart || command == CmdKillSideProc || command == CmdKillSpecProc ||
+                   command == CmdKillProcess || command == CmdCancelBriefing;
+        } // true for script commands whose <obj> field is the number of a label (a place in the script), not of an object
+
+        bool (*s_missionGate)(int, bool) = nullptr;   // SetMissionGate
+        int (*s_startLocked)(int) = nullptr;          // SetStartLock
 
         uint8_t* ObjectSlot(int slot) { return reinterpret_cast<uint8_t*>(A.ScriptObjects + slot * L.ScriptObjSize); }
         int32_t SlotType(const uint8_t* entry) { int32_t t; memcpy(&t, entry, 4); return t; }
@@ -4492,6 +4946,19 @@ namespace gta1
             }
         }
 
+        // the player stands within 1.5 blocks of a phone of the MPHONE group (0x4773AF answers by position)
+        int PhoneAt(uint8_t* line)   // object line of the phone, -1 = none
+        {
+            float px, py, pz, x, y;
+            int angle;
+            if (!PlayerFoot(px, py, pz, angle))
+                return -1;
+            for (int k = 0; k < std::min<int>(Field(line, FFail), 8); ++k)
+                if (ScriptPhonePos(Field(line, FObj) + k, x, y) && std::fabs(px / 64 - x) < 1.5f && std::fabs(py / 64 - y) < 1.5f)
+                    return Field(line, FObj) + k;   // PlayerFoot: world pixels
+            return -1;
+        }
+
         void CheckAnswered()
         {
             for (int k = 0; k < s_phones.count; ++k)
@@ -4507,6 +4974,8 @@ namespace gta1
                 s_mission.slots = ObjectSlotCount();
                 s_mission.start.assign(ObjectSlot(0), ObjectSlot(0) + s_mission.slots * L.ScriptObjSize);
                 s_phones.line = -1;
+                s_candidate = MissionLog();
+                LOG("Mission start: booth phone %d answered", s_mission.phoneLine);
                 LOG("Telefon aus Zeile %d abgenommen - Missionsstand (%d Objekte) für einen neuen Versuch gemerkt",
                     s_mission.phoneLine, s_mission.slots);
                 return;
@@ -4525,11 +4994,29 @@ namespace gta1
                 s_mission = MissionLog();
                 return;
             }
+            // missions in kStoryJobs: reset only the objects that the missions own script lines use
+            std::vector<bool> own;
+            int end = -1;
+            const StoryJob* job = nullptr;
+            for (const StoryJob& j : kStoryJobs)
+                if (j.trigger == s_mission.trigger && j.label == s_mission.label)
+                {
+                    end = LabelLine(j.end);
+                    job = &j;
+                }
+            if (end > 0)
+            {
+                own.assign(s_mission.slots, false);
+                for (int i = LabelLine(s_mission.label); i >= 0 && i < end; ++i)
+                    if (const int obj = Field(LineAt(i), FObj); obj > 0 && obj < 32768 && !NamesLabel(LineCommand(LineAt(i))))
+                        if (const int16_t slot = *reinterpret_cast<const int16_t*>(A.ScriptObjSlot + obj * 2); slot > 0 && slot < s_mission.slots)
+                            own[slot] = true;
+            }
             // Umgewandelte Objekte wieder in den Ausgangszustand (z.B. FUTURECAR mit Modell statt Auto-Handle)
             int converted = 0;
             for (int i = 0; i < s_mission.slots; ++i)
             {
-                if (SlotType(ObjectSlot(i)) == SlotType(&s_mission.start[i * L.ScriptObjSize]))
+                if (SlotType(ObjectSlot(i)) == SlotType(&s_mission.start[i * L.ScriptObjSize]) || (!own.empty() && !own[i]))
                     continue;
                 memcpy(ObjectSlot(i), &s_mission.start[i * L.ScriptObjSize], L.ScriptObjSize);
                 ++converted;
@@ -4540,6 +5027,8 @@ namespace gta1
             {
                 uint8_t* entry = ObjectSlot(i);
                 const uint8_t* before = &s_mission.start[i * L.ScriptObjSize];
+                if (!own.empty() && !own[i])
+                    continue;
                 if (SlotType(entry) == kObjCounter && SlotType(before) == kObjCounter && memcmp(entry + 4, before + 4, 4) != 0)
                 {
                     memcpy(entry + 4, before + 4, 4);
@@ -4549,6 +5038,29 @@ namespace gta1
             int32_t* phone = ObjectValue(s_mission.phoneLine);
             if (phone && *phone == -1)
                 *phone = s_mission.phoneHandle;
+            if (s_mission.trigger >= 0)
+            {
+                // phones the mission answered, destroyed mission cars or the trigger itself
+                for (int i = 0; i < s_mission.slots; ++i)
+                {
+                    uint8_t* entry = ObjectSlot(i);
+                    const uint8_t* before = &s_mission.start[i * L.ScriptObjSize];
+                    if (!own.empty() && !own[i])
+                        continue;
+                    if (SlotType(entry) == kObjTelephone && SlotType(before) == kObjTelephone && *reinterpret_cast<int32_t*>(entry + 4) == -1)
+                        memcpy(entry + 4, before + 4, 4);
+                }
+                RestoreScriptCars(s_mission.cars, true, true);
+                SetScriptTriggerState(s_mission.trigger, 1);
+                LOG("Retry: trigger %d armed again", s_mission.trigger);
+                if (end > 0)
+                {
+                    s_retryEnd = end;
+                    s_retryJob = job;
+                    LOG("Retry: trigger %d's story already went on, %d own objects restored, a new run ends at line %d",
+                        s_mission.trigger, (int)std::count(own.begin(), own.end(), true), end);
+                }
+            }
             // Belohnungen, die der gescheiterte Versuch schon gezahlt hat, gibt es kein zweites Mal
             for (int index : s_mission.paid)
             {
@@ -4706,14 +5218,22 @@ namespace gta1
         // erhöht und beim nächsten Befehl wieder zurückgesetzt, so bleibt die Skriptzeile (auch im Spielstand) unverändert.
         const std::vector<uint8_t>* s_timerMarks = nullptr;
         int s_timerSeconds = 0;
-        int32_t* s_timerField = nullptr;
+        int32_t* s_timerField = nullptr;   // one script line field patched for one command (also the level exit)
         int32_t s_timerOriginal = 0;
+        int s_levelExit = -1;   // SetLevelExit
+
+        // storyline jump (StoryJump): a line's succ, for this run only
+        int32_t* s_jumpField = nullptr;
+        int32_t  s_jumpOriginal = 0;
 
         void RestoreTimerPatch()
         {
             if (s_timerField)
                 *s_timerField = s_timerOriginal;
             s_timerField = nullptr;
+            if (s_jumpField)
+                *s_jumpField = s_jumpOriginal;
+            s_jumpField = nullptr;
         }
 
         void ExtendTimer(uint32_t command, uint8_t* line, int proc)
@@ -4744,22 +5264,498 @@ namespace gta1
                 index, s_timerOriginal, *data);
         }
 
+        // script repeats FRENZY_CHECK line until kill frenzy is passed, then it goes on to another line
+        // CheckFrenzy looks at the script's position after each check to notice that
+        int s_frenzyProc = -1, s_frenzyLine = -1;
+
+        bool CheckFrenzy()
+        {
+            if (s_frenzyProc < 0)
+                return false;
+            const int16_t at = *reinterpret_cast<const int16_t*>(A.ScriptProcBlock + 0x460 + s_frenzyProc * 2);
+            const bool active = *reinterpret_cast<const int16_t*>(A.ScriptActive + s_frenzyProc * 2) != 0;
+            if (active && at != s_frenzyLine && s_scriptEvent)
+            {
+                LOG("Kill frenzy passed: FRENZY_CHECK on line %d, process %d now on line %d", s_frenzyLine, s_frenzyProc, at);
+                s_scriptEvent(ScriptEvent::FrenzyPassed, s_frenzyLine);
+            }
+            const bool passed = active && at != s_frenzyLine;
+            s_frenzyProc = -1;
+            return passed;
+        }
+
+        // Kill frenzy retry (Quick Retry):
+        // a frenzy starts with DISABLE <trigger>, KF_PROCESS, DECCOUNT <secret counter>
+        // and IS_POWERUP_DONE <weapon crate> in one process.
+        // After "FRENZY FAILED!" and RESET_KF all of that is undone.
+        struct FrenzyLog
+        {
+            int proc = -1, trigger = -1, crate = -1;
+            std::vector<int> counters;
+            bool setUp = false, failed = false, restore = false;
+        };
+        FrenzyLog s_kf;
+        int s_lastDisable[addr::ScriptProcs] = {};
+
+        void RestoreFrenzy()
+        {
+            int32_t type, handle;
+            if (A.Triggers && ScriptObjectHandle(s_kf.trigger, type, handle) && handle >= 0 && handle < 210)
+                *reinterpret_cast<int32_t*>(A.Triggers + handle * L.TriggerSize) = 1;   // as ENABLE
+            for (int c : s_kf.counters)
+                if (int32_t* v = ObjectValue(c))
+                    ++*v;
+            // a car frenzy whose car was destroyed can't be retried, respawn the car if players hit that
+            const uint8_t* crate = ScriptObject(s_kf.crate);
+            if (crate && A.PowerupSpawn && A.ObjectPos)
+            {
+                int32_t x, y, z, rot, kind, ammo;
+                memcpy(&kind, crate + 4, 4);
+                memcpy(&ammo, crate + 8, 4);
+                reinterpret_cast<void(__cdecl*)(int, int32_t*, int32_t*, int32_t*, int32_t*)>(A.ObjectPos)(s_kf.crate, &x, &y, &z, &rot);
+                reinterpret_cast<void(__cdecl*)(int32_t, int32_t, int32_t, int32_t, int32_t)>(A.PowerupSpawn)(kind, ammo, x << 16, y << 16, (z << 16) - 1);
+            }
+            LOG("Kill frenzy failed: trigger %d armed again, %d counters back, crate %d placed again", s_kf.trigger,
+                (int)s_kf.counters.size(), crate && A.PowerupSpawn ? s_kf.crate : -1);
+            s_kf = FrenzyLog();
+        }
+
+        void TrackFrenzy(uint32_t command, const uint8_t* line, int proc)
+        {
+            if (s_kf.restore)
+                RestoreFrenzy();
+            // KF_PROCESS starts a kill frenzy.
+            // The script switches off the frenzy's trigger (DISABLE) just before that, so remember the last one.
+            // KICKSTART cmd in between is ignored
+            int& disabled = s_lastDisable[proc];
+            if (command == CmdKfProcess && disabled > 0)
+            {
+                s_kf = FrenzyLog();
+                s_kf.proc = proc;
+                s_kf.trigger = disabled;
+            }
+            if (command != CmdKickstart)
+                disabled = command == CmdDisable ? Field(line, FObj) : 0;
+            if (proc == s_kf.proc && !s_kf.setUp)
+            {
+                if (command == CmdDecCount && std::find(s_kf.counters.begin(), s_kf.counters.end(), Field(line, FObj)) == s_kf.counters.end())
+                    s_kf.counters.push_back(Field(line, FObj));
+                else if (command == CmdPowerupDone)
+                    s_kf.crate = Field(line, FObj);
+                else if (command == CmdFrenzySet)
+                    s_kf.setUp = true;
+            }
+            if (s_kf.setUp && command == CmdMessageBrief && Field(line, FScore) == 2504)   // "FRENZY FAILED!"
+                s_kf.failed = true;
+            else if (s_kf.failed && command == CmdResetKf)
+                s_kf.restore = true;   // after RESET_KF has run
+        }
+
+        // ## Multi-Mission Storylines ##
+        // a phone starts a storyline of several missions (locked or passed ones are skipped)
+        // if only locked ones are left, the storyline pauses until one is unlocked.
+        // a passed mission is marked in its MISSION_END line (<fail> = 1), so it is also stored in saves
+        std::vector<Storyline> s_story;
+        int s_storyRunning = -1;                    // script counter: 1 while a storyline runs, the level exit stays closed until 0
+        bool (*s_storyUnlocked)(int end) = nullptr;
+        std::map<int, int32_t> s_phoneHandles;      // phone -> its handle, needed to make it ring again (the game clears it when answered)
+        std::vector<std::pair<int, int>> s_openAtStart;   // phones to switch on at the level start, see SetOpenAtStart
+        std::mutex s_openMutex;                     // guards s_openAtStart, the AP thread writes it
+
+        int LabelLine(int label)
+        {
+            return A.ScriptLabels && label > 0 && label < 32768 ? *reinterpret_cast<const int16_t*>(A.ScriptLabels + label * 2) : -1;
+        }
+
+        bool StoryPassed(int end) { return end >= 0 && end < kScriptLines && Field(LineAt(end), FFail) == 1; }
+
+        void RememberPhones()
+        {
+            for (int i = 0; i < kScriptLines; ++i)
+            {
+                const uint8_t* mp = LineAt(i);
+                if (LineCommand(mp) != CmdMPhone)
+                    continue;
+                for (int k = 0; k < std::min<int>(Field(mp, FFail), 8); ++k)
+                    if (const int32_t* v = ObjectValue(Field(mp, FObj) + k); v && *v != -1)
+                        s_phoneHandles[Field(mp, FObj) + k] = *v;
+            }
+        }
+
+        // label that a line jumping to script line <target> should go to instead, 0 = dont alter
+        // TODO: be better at comments...
+        int StoryJump(int target)
+        {
+            for (const Storyline& s : s_story)
+            {
+                const int count = (int)s.ends.size();
+                int n = LabelLine(s.after) == target ? count : -1;
+                for (int k = 0; k < count && n < 0; ++k)
+                    if (LabelLine(s.starts[k]) == target)
+                        n = k;
+                for (const auto& [label, k] : s.also)   // where a failed mission goes on
+                    if (n < 0 && LabelLine(label) == target)
+                        n = k;
+                if (n < 0)
+                    continue;
+                bool all = true;
+                for (int k = 0; k < count; ++k)
+                {
+                    const int m = (n + k) % count;
+                    all &= StoryPassed(s.ends[m]);
+                    if (m != n - 1 && !StoryPassed(s.ends[m]) && s_storyUnlocked(s.ends[m]))
+                        return s.starts[m];
+                }
+                if (all)
+                    return s.after;
+                // only locked missions are left: pause the storyline. 
+                // give its phone the handle back that the game cleared when it was answered,
+                // so it can ring again and the arrow can point to it
+                int32_t* phone = ObjectValue(s.phone);
+                const auto handle = s_phoneHandles.find(s.phone);
+                if (phone && *phone == -1 && handle != s_phoneHandles.end())
+                    *phone = handle->second;
+                if (int32_t* taken = ObjectValue(s.taken))
+                    *taken = 0;
+                const int after = LabelLine(s.after);
+                return after >= 0 ? Field(LineAt(after), FFail) : 0;
+            }
+            return 0;
+        }
+
+        void StoryCommand(uint32_t command, uint8_t* line, int index)
+        {
+            if (s_story.empty() || !s_storyUnlocked)
+                return;
+            // the text of an answered booth phone is based on the storylines first mission.
+            // hide it if that mission is passed or locked, because another one starts then
+            if (const int entry = LabelLine(Field(line, FSucc)); command == CmdBrief && entry >= 0)
+                for (const Storyline& s : s_story)
+                    // it is that text if the next line raises the storyline's taken counter
+                    if (LineCommand(LineAt(entry)) == CmdIncCount && Field(LineAt(entry), FObj) == s.taken)
+                        s_skipBrief = StoryPassed(s.ends[0]) || !s_storyUnlocked(s.ends[0]);
+            // missions skipped or played twice would count it up or down wrong
+            if ((command == CmdIncCount || command == CmdDecCount) && Field(line, FObj) == s_storyRunning)
+                if (int32_t* v = ObjectValue(s_storyRunning))
+                    *v = command == CmdIncCount ? 0 : 1;
+            const int32_t succ = Field(line, FSucc);
+            const int target = succ > 0 ? LabelLine(succ) : succ == 0 ? index + 1 : -1;
+            const int to = target >= 0 ? StoryJump(target) : 0;
+            if (to <= 0 || LabelLine(to) == target)
+                return;
+            s_jumpField = &Field(line, FSucc);
+            s_jumpOriginal = succ;
+            *s_jumpField = to;
+            static int s_logged = -1;
+            if (s_logged != index * 32768 + to)
+            {
+                s_logged = index * 32768 + to;
+                LOG("AP: storyline line %d goes to label %d instead of line %d", index, to, target);
+            }
+        }
+
+        bool StoryLevel() { return !s_story.empty(); }
+
+        // level in which a job runs whose start ended old side processes
+        // no idle arrow until a booth is back
+        unsigned s_jobLevel = ~0u;
+        int IdleArrow() 
+        { 
+            return s_mission.active || s_candidate.trigger >= 0 || s_jobLevel == s_levelLoads ? -2 : s_idleArrow; 
+        }   // -2: none now
+
+        int LineLabel(int index)
+        {
+            for (int label = 1; label < 32768; ++label)
+                if (LabelLine(label) == index)
+                    return label;
+            return -1;
+        }
+
+        // true while the last mission started by a trigger (s_candidate) is still running.
+        // the game reuses process numbers, so it must also be inside the mission's own script lines
+        bool CandidateRuns()
+        {
+            const int p = s_candidate.proc;
+            if (s_candidate.trigger < 0 || p < 0 || p >= addr::ScriptProcs || !*reinterpret_cast<const int16_t*>(A.ScriptActive + p * 2))
+                return false;
+            // all lines of a mission are numbered within 1000 of its first line
+            const int now = LineLabel(*reinterpret_cast<const int16_t*>(A.ScriptProcBlock + 0x460 + p * 2));
+            return now >= s_candidate.label && now < s_candidate.label + 1000;
+        }
+
+        // true if this trigger starts a mission: it is a car, or the script then rings a phone or raises a counter
+        bool JobStart(int32_t type, const uint8_t* line)
+        {
+            const int at = (int)((reinterpret_cast<uintptr_t>(line) - A.ScriptLines) / L.LineSize);
+            int next = at + 1;
+            // skip waits and checks
+            while (next < at + 5 && next < kScriptLines && (LineCommand(LineAt(next)) == CmdSurvive || LineCommand(LineAt(next)) == CmdCompare))
+                ++next;
+            const uint16_t then = next < kScriptLines ? LineCommand(LineAt(next)) : 0;
+            return type == kObjCarTrigger || then == CmdAnswer || then == CmdIncCount;
+        }
+
+        // the KILL_SIDE_PROC lines to run before the mission starts, each with the label to continue at
+        std::vector<std::pair<int, int>> s_killHops;
+        int s_killProc = -1;
+
+        // before a mission starts again, end the side processes its last run left behind (like the booth arrow)
+        // uses the script's own KILL_SIDE_PROC lines for that
+        bool EndJobSideProcs(uint8_t* line, int proc)
+        {
+            std::vector<int> labelOf(kScriptLines, -1);
+            for (int label = 1; label < 32768; ++label)
+                if (const int i = LabelLine(label); i >= 0 && i < kScriptLines)
+                    labelOf[i] = label;
+            const int at = (int)((reinterpret_cast<uintptr_t>(line) - A.ScriptLines) / L.LineSize), first = labelOf[at];
+            std::vector<int> kills;
+            // TODO: this is hacky
+            // assumes all lines of a mission are numbered within 1000 of its first line
+            // side processes started by lines outside that range are missed
+            for (int k = at; first > 0 && k < kScriptLines && labelOf[k] < first + 1000; ++k)
+            {
+                // KICKSTART keeps its process in the object slot <data> names, at +0x10 (0x4838AF, KILL_SIDE_PROC 0x4845F1)
+                const uint8_t* kick = LineAt(k);
+                const int slot = Field(kick, FData), from = LabelLine(Field(kick, FObj));
+                if (LineCommand(kick) != CmdKickstart || labelOf[k] < first || slot < 0 || slot > 0x577 || from < 0)
+                    continue;
+                int32_t p;
+                memcpy(&p, ObjectSlot(slot) + 0x10, 4);
+                if (p < 0 || p >= addr::ScriptProcs || !*reinterpret_cast<const int16_t*>(A.ScriptActive + p * 2))
+                    continue;
+                // the game reuses process numbers, so only end it if it is still in the side process's code (its first 40 lines)
+                const int16_t now = *reinterpret_cast<const int16_t*>(A.ScriptProcBlock + 0x460 + p * 2);
+                if (now < from || now >= from + 40)
+                    continue;
+                for (int m = 0; m < kScriptLines; ++m)
+                    if (LineCommand(LineAt(m)) == CmdKillSideProc && Field(LineAt(m), FObj) == labelOf[k] && labelOf[m] > 0)
+                    {
+                        kills.push_back(m);
+                        LOG("Start trigger %d: process %d of KICKSTART %d still runs, ended first", (int)Field(line, FObj), p, labelOf[k]);
+                        break;
+                    }
+            }
+            if (kills.empty())
+                return false;
+            s_killHops.clear();
+            for (size_t i = 0; i < kills.size(); ++i)
+                s_killHops.emplace_back(kills[i], i + 1 < kills.size() ? labelOf[kills[i + 1]] :
+                                                  Field(line, FSucc) > 0 ? Field(line, FSucc) : labelOf[at + 1]);
+            s_killProc = proc;
+            s_jobLevel = s_levelLoads;
+            s_jumpField = &Field(line, FSucc);
+            s_jumpOriginal = *s_jumpField;
+            *s_jumpField = labelOf[kills[0]];
+            if (A.ArrowOff)
+                reinterpret_cast<void(__cdecl*)()>(A.ArrowOff)();   // the cycle's arrow: the job sets its own
+            return true;
+        }
+
+        // progressive and per_mission lock: finds a phone with an unlocked mission (at any booth)
+        // returns its object number, or -1 if there is none
+        int OpenBoothPhone()
+        {
+            for (int i = 0; s_idleArrow >= -1 && s_missionGate && i < kScriptLines; ++i)
+                if (const uint8_t* mp = LineAt(i); LineCommand(mp) == CmdMPhone)
+                    for (int k = 0, first = Field(mp, FObj), count = std::min<int>(Field(mp, FFail), 8); k < count; ++k)
+                        if (const int32_t* v = ObjectValue(first + k); v && *v != -1 && s_missionGate(first + k, false))
+                            return first + k;
+            return -1;
+        }
+
+        // mission_lock: an open phone of a storyline booth, -1 if none
+        int StoryBoothPhone()
+        {
+            for (const Storyline& s : s_story)
+                if (const int open = OpenPhone(s.phone, -99, -99); open >= 0)
+                    return open;
+            return -1;
+        }
+
+        // mission_lock: first open phone of the MPHONE group that holds phone obj or has a phone within 3 blocks of x,y
+        // -1: none open, -2: no such group (or no lock)
+        int OpenPhone(int obj, float x, float y)
+        {
+            int result = -2;
+            for (int i = 0; s_missionGate && i < kScriptLines; ++i)
+            {
+                const uint8_t* mp = LineAt(i);
+                const int first = Field(mp, FObj), count = std::min<int>(Field(mp, FFail), 8);
+                if (LineCommand(mp) != CmdMPhone)
+                    continue;
+                bool member = obj >= first && obj < first + count;
+                for (int k = 0; k < count && !member; ++k)
+                {
+                    float px, py;
+                    member = ScriptPhonePos(first + k, px, py) && std::fabs(px - x) < 3 && std::fabs(py - y) < 3;
+                }
+                if (!member)
+                    continue;
+                result = -1;
+                for (int k = 0; k < count; ++k)
+                {
+                    const int32_t* v = ObjectValue(first + k);
+                    if (v && *v != -1 && s_missionGate(first + k, false))
+                        return first + k;
+                }
+            }
+            return result;
+        }
+
         void __cdecl OnScriptCommand(uint32_t command, uint8_t* line)
         {
+            if (CheckFrenzy() && s_kf.setUp)
+                s_kf = FrenzyLog();   // passed, nothing to retry
             const int proc = *reinterpret_cast<int16_t*>(A.ScriptProc);
             if (proc < 0 || proc >= addr::ScriptProcs)
                 return;
+            // Vice City 1 shows missing text 3449 after the last frenzy and crashes in vanilla
+            // 3536 is the same prize text from Vice City 2
+            if (command == CmdFrenzyBrief && Field(line, FScore) == 3449)
+                Field(line, FScore) = 3536;
+            if (s_quickRetry)
+                TrackFrenzy(command, line, proc);
+            if (command == CmdFrenzyCheck)
+            {
+                s_frenzyProc = proc;
+                s_frenzyLine = (int)((reinterpret_cast<uintptr_t>(line) - A.ScriptLines) / L.LineSize);
+            }
             if (s_ringRefresh[proc])
                 RefreshRinging(proc, command);
             TrackSetup(command, proc);
+            if (!s_startTaken && LevelSetUp(0))
+            {
+                s_startTaken = true;
+                if (s_earlyJob.trigger >= 0 && !s_mission.active)
+                {
+                    // save the start for Quick Retry: the level as it is now, but the objects the mission
+                    // already used (counters, car) as they were before it started
+                    s_candidate = MissionLog();
+                    s_candidate.trigger = s_earlyJob.trigger;
+                    s_candidate.proc = s_earlyJob.proc;
+                    s_candidate.label = s_earlyJob.label;
+                    s_candidate.slots = ObjectSlotCount();
+                    s_candidate.start.assign(ObjectSlot(0), ObjectSlot(0) + s_candidate.slots * L.ScriptObjSize);
+                    int taken = 0;
+                    for (const int obj : s_earlyJob.objs)
+                        if (const int16_t slot = *reinterpret_cast<const int16_t*>(A.ScriptObjSlot + obj * 2);
+                            slot > 0 && (slot + 1) * L.ScriptObjSize <= (int)std::min(s_earlyJob.first.size(), s_candidate.start.size()))
+                        {
+                            memcpy(&s_candidate.start[slot * L.ScriptObjSize], &s_earlyJob.first[slot * L.ScriptObjSize], L.ScriptObjSize);
+                            ++taken;
+                        }
+                    CaptureScriptCars(s_candidate.cars);
+                    LOG("Start trigger %d: retry start taken after the level setup, %d objects as the job found them",
+                        s_earlyJob.trigger, taken);
+                }
+                s_earlyJob = {};
+                for (int t = 0; A.Triggers && t < 210; ++t)
+                    if (*reinterpret_cast<const int32_t*>(A.Triggers + t * L.TriggerSize) == 1)
+                        s_startTriggers.push_back(t);
+                LOG("%d triggers armed after the level setup", (int)s_startTriggers.size());
+            }
             ExtendTimer(command, line, proc);
+            if (!s_startTaken && proc == s_earlyJob.proc && s_earlyJob.trigger >= 0 && Field(line, FObj) > 0 && Field(line, FObj) < 32768 &&
+                !NamesLabel(command))
+                s_earlyJob.objs.push_back(Field(line, FObj));
+            // ending old side processes (see EndJobSideProcs):
+            // go to the next KILL_SIDE_PROC line or back to the mission after the last one
+            if (!s_killHops.empty() && proc == s_killProc && line == LineAt(s_killHops.front().first))
+            {
+                s_jumpField = &Field(line, FSucc);
+                s_jumpOriginal = *s_jumpField;
+                *s_jumpField = s_killHops.front().second;
+                s_killHops.erase(s_killHops.begin());
+            }
+            if (s_retryJob && command == CmdDisable && Field(line, FObj) == s_retryJob->trigger && line == LineAt(LabelLine(s_retryJob->label)))
+                for (const auto& [obj, label] : s_retryJob->hold)
+                {
+                    if (int32_t type, handle; ScriptObjectHandle(obj, type, handle) && type == kObjTrigger && handle >= 0 && handle < 210 &&
+                        *reinterpret_cast<const int32_t*>(A.Triggers + handle * L.TriggerSize) == 1)
+                    {
+                        SetScriptTriggerState(obj, 4);   // <reopen> arms it again
+                        LOG("Retry: trigger %d held off while the story job runs", obj);
+                    }
+                    for (int p = 3; A.KillProc && p < addr::ScriptProcs; ++p)
+                        if (p != proc && *reinterpret_cast<const int16_t*>(A.ScriptActive + p * 2))
+                            if (const int now = LineLabel(*reinterpret_cast<const int16_t*>(A.ScriptProcBlock + 0x460 + p * 2));
+                                now >= label && now < label + 100)
+                            {
+                                reinterpret_cast<void(__cdecl*)(int)>(A.KillProc)(p);
+                                LOG("Retry: process %d at label %d (trigger %d's arrow cycle) ended", p, now, obj);
+                            }
+                }
+            if (s_retryJob && s_retryEnd >= 0 && line == LineAt(s_retryEnd) && !s_jumpField)
+            {
+                // its story already ran: skip it to where it opens the booths again (EndMission then saves or re-arms)
+                s_jumpField = &Field(line, FSucc);
+                s_jumpOriginal = *s_jumpField;
+                *s_jumpField = s_retryJob->reopen;
+                LOG("Retry: the story job's run goes from line %d to label %d (process %d)", s_retryEnd, s_retryJob->reopen, proc);
+            }
+            s_skipArrow = s_skipBrief = false;
+            StoryCommand(command, line, (int)((reinterpret_cast<uintptr_t>(line) - A.ScriptLines) / L.LineSize));
+            // KILL_SPEC_PROC ends the process that a KICKSTART line started.
+            // If that line never ran (a booth was opened early),
+            // the game ends a wrong process instead, and the level with it (0x484BE5)
+            if (command == CmdKillSpecProc && !s_timerField)
+                if (const int k = LabelLine(Field(line, FObj)); k >= 0 && LineCommand(LineAt(k)) == CmdKickstart && Field(LineAt(k), FData) < 0)
+                {
+                    s_timerField = &Field(line, FData);
+                    s_timerOriginal = *s_timerField;
+                    *s_timerField = 0;   // mode 0: ends no process
+                    LOG("KILL_SPEC_PROC %d: its KICKSTART never ran, nothing to end", Field(line, FObj));
+                }
+            // mission_lock, between missions: the arrow is off (nothing was open, or a save was loaded)
+            // point it to an open phone, mission spot or car as soon as there is one
+            static DWORD s_arrowTick = 0;
+            if ((StoryLevel() || IdleArrow() >= -1) && !s_mission.active && A.ObjectPos && GetTickCount() - s_arrowTick > 500)
+            {
+                s_arrowTick = GetTickCount();
+                int32_t px, py, pz, rot;
+                const bool off = !*reinterpret_cast<const int32_t*>(A.ArrowMainOn);
+                int open = off ? StoryBoothPhone() : -1;
+                if (open < 0 && off)
+                    open = IdleArrow();
+                if (open >= 0)
+                {
+                    reinterpret_cast<void(__cdecl*)(int, int32_t*, int32_t*, int32_t*, int32_t*)>(A.ObjectPos)(open, &px, &py, &pz, &rot);
+                    reinterpret_cast<void(__cdecl*)(int32_t, int32_t, int32_t)>(A.ArrowPos)(px, py, pz);
+                }
+            }
+            if (command == CmdScoreCheck && s_levelExit >= 0 && !s_timerField)
+            {
+                s_timerField = &Field(line, FObj);   // the score SCORE_CHECK wants
+                s_timerOriginal = *s_timerField;
+                *s_timerField = s_levelExit ? 0 : INT32_MAX;
+            }
             // Einmal je Level festhalten, dass der Hook läuft (hilft bei Fehlerberichten und neuen Spielversionen)
             static unsigned s_seenLevel = ~0u;
             if (s_seenLevel != s_levelLoads)
             {
                 s_seenLevel = s_levelLoads;
+                s_scriptLevel = s_levelLoads;
                 LOG("Missionsskript läuft: erster Befehl %u in Zeile %d (Prozess %d)", command,
                     (int)((reinterpret_cast<uintptr_t>(line) - A.ScriptLines) / L.LineSize), proc);
+                s_candidate = MissionLog();
+                s_startTriggers.clear();
+                s_armedLater.clear();
+                s_earlyJob = {};
+                s_killHops.clear();
+                s_startTaken = false;
+                s_retryEnd = -1;
+                s_retryJob = nullptr;
+                // switch phones on at the level start (turn the DISABLE line into ENABLE)
+                // the list covers all levels, so skip entries that don't match a line of this one
+                std::lock_guard<std::mutex> lock(s_openMutex);
+                for (const auto& [label, obj] : s_openAtStart)
+                    if (const int i = LabelLine(label); i >= 0 && LineCommand(LineAt(i)) == CmdDisable && Field(LineAt(i), FObj) == obj)
+                    {
+                        const uint16_t enable = CmdEnable;
+                        memcpy(LineAt(i), &enable, 2);
+                        LOG("AP: line %d switches phones %d on at the level start", i, obj);
+                    }
             }
 
             if (s_scriptEvent)
@@ -4806,19 +5802,206 @@ namespace gta1
             {
             case CmdMPhone:
                 WatchPhones(line);
+                for (int k = 0; k < s_phones.count; ++k)
+                    if (s_phones.handles[k] != -1)
+                        s_phoneHandles[s_phones.line + k] = s_phones.handles[k];
+            {
+                // mission_lock:
+                // all phones locked: MPhoneNearHook tells MPHONE the player is far, so it switches them off
+                // some locked: the phone hooks keep those silent and unanswerable
+                s_lockedPhones.count = 0;
+                s_mphoneLocked = false;
+                if (!s_missionGate)
+                    break;
+                const int first = Field(line, FObj), n = std::min<int>(std::max<int>(Field(line, FFail), 0), 8);
+                for (int k = 0; k < n; ++k)
+                {
+                    const int32_t* v = ObjectValue(first + k);
+                    auto& L = s_lockedPhones;
+                    if (!s_missionGate(first + k, false) && v && ScriptPhonePos(first + k, L.x[L.count], L.y[L.count]))
+                    {
+                        L.line[L.count] = first + k;
+                        L.handle[L.count++] = *v;
+                    }
+                }
+                s_mphoneLocked = n > 0 && (s_lockedPhones.count == n || (s_lockedPhones.count && !s_phoneHooks));
+                static std::map<int, int> s_lockedBefore;   // booth's first phone -> how many of its phones were locked last time
+                int& before = s_lockedBefore[first];
+                // a phone was unlocked while others at its booth already ring
+                //MPHONE only makes phones ring when it starts, so start it again
+                if (s_lockedPhones.count < before && !s_mphoneLocked && A.PhoneRinging && A.ScriptState)
+                {
+                    *reinterpret_cast<uint8_t*>(A.PhoneRinging) = 0;
+                    *reinterpret_cast<int16_t*>(A.ScriptState + proc * 2) = 1;
+                    LOG("mission_lock: phone unlocked at line %d, its group rings again", first);
+                }
+                before = s_lockedPhones.count;
+                if (s_mphoneLocked)
+                {
+                    const int at = PhoneAt(line);
+                    if (at >= 0)
+                        s_missionGate(at, true);
+                    static DWORD s_logged = 0;
+                    if (GetTickCount() - s_logged > 5000)
+                    {
+                        s_logged = GetTickCount();
+                        LOG("mission_lock: phones from line %d blocked (player at phone %d)", first, at);
+                    }
+                }
+                break;
+            }
+            case CmdArrow:
+                // San Andreas keeps pointing the arrow at its phone booths, even while a phone mission runs (0x477560)
+                // ignore that during the mission, so the arrow stays on the mission's target
+                s_skipArrow = false;
+                if (const uint8_t* o = ScriptObject(Field(line, FObj)); s_mission.active && o && SlotType(o) == 7)
+                    for (int i = 0; i < kScriptLines; ++i)
+                    {
+                        const uint8_t* mp = LineAt(i);
+                        const int first = Field(mp, FObj), count = std::min<int>(Field(mp, FFail), 8);
+                        // only for phones of the mission's own booth (or of all booths if the level has storylines)
+                        if (LineCommand(mp) == CmdMPhone && (!s_story.empty() || (s_mission.phoneLine >= first && s_mission.phoneLine < first + count)))
+                            s_skipArrow |= Field(line, FObj) >= first && Field(line, FObj) < first + count;
+                    }
+                if (s_skipArrow)
+                    break;
+                // mission_lock: the script points the arrow at a locked phone.
+                // point it to another open phone, mission spot or car instead, else turn it off (-1)
+                if (s_missionGate && !s_timerField && !s_missionGate(Field(line, FObj), false))
+                {
+                    const int obj = Field(line, FObj);
+                    const uint8_t* o = ScriptObject(obj);
+                    if (o && SlotType(o) == 7)   // TELEPHONE
+                    {
+                        s_timerField = &Field(line, FObj);
+                        s_timerOriginal = *s_timerField;
+                        const int open = OpenPhone(obj, -99, -99);
+                        const int to = open >= 0 ? open : StoryBoothPhone();
+                        *s_timerField = to >= 0 ? to : std::max(IdleArrow(), -1);
+                    }
+                }
+                break;
+            case CmdEnd:
+                if (s_scriptEvent)
+                    s_scriptEvent(ScriptEvent::LevelEnd, 0);
                 break;
             case CmdMissionEnd:
+                if (s_scriptEvent)
+                {
+                    // some missions have two endings, each with its own MISSION_END line
+                    // both continue at the same label, so always report the first (only one known to apworld)
+                    int index = (int)((reinterpret_cast<uintptr_t>(line) - A.ScriptLines) / L.LineSize);
+                    for (int i = 0; Field(line, FSucc) > 0 && i < index; ++i)
+                        if (LineCommand(LineAt(i)) == CmdMissionEnd && Field(LineAt(i), FSucc) == Field(line, FSucc))
+                        {
+                            index = i;
+                            break;
+                        }
+                    s_scriptEvent(ScriptEvent::MissionLine, index);
+                    if (!s_story.empty())
+                        Field(LineAt(index), FFail) = 1;   // StoryPassed
+                }
+                s_candidate = MissionLog();
                 // Mitten in einer Telefonmission (Kette) erst speichern, wenn die Gruppe wieder frei ist
                 if (s_mission.active)
+                {
                     s_mission.succeeded = true;
+                    s_mission.failed = false;   // a fail path into its MISSION_END (Liberty City 2 mission 10) passed
+                }
                 else if (s_scriptEvent)
                     s_scriptEvent(ScriptEvent::MissionEnd, 0);
                 break;
             case CmdMessageBrief:
+                if (Field(line, FScore) == kBriefMissionFailed && !s_mission.active && s_candidate.trigger >= 0 && s_quickRetry)
+                {
+                    s_mission = std::move(s_candidate);
+                    s_candidate = MissionLog();
+                    s_mission.active = true;
+                    LOG("Mission from trigger %d failed, it can be retried once the phones are back on", s_mission.trigger);
+                }
+                else if (Field(line, FScore) == kBriefMissionFailed && !s_quickRetry)
+                    s_candidate = MissionLog();   // no retry, the mission is over
                 if (Field(line, FScore) == kBriefMissionFailed && s_mission.active)
                     s_mission.failed = true;
                 break;
+            case CmdKfProcess:
+                if (proc == s_candidate.proc || !CandidateRuns())
+                    s_candidate = MissionLog();   // a kill frenzy, retried by TrackFrenzy (not one entered during a mission)
+                break;
+            case CmdCompare:
+                // mission failed: set its counters back to their values from before the mission, or it can't always be retried.
+                // Liberty City 2 counts the phone missions taken (object 367) and keeps the phones off after the 4th
+                if (s_quickRetry && s_mission.active && s_mission.failed && !StoryLevel())
+                    if (uint8_t* o = ScriptObject(Field(line, FObj)); o && SlotType(o) == kObjCounter)
+                        if (const size_t at = o - ObjectSlot(0); at + 8 <= s_mission.start.size() && memcmp(o + 4, &s_mission.start[at + 4], 4))
+                        {
+                            memcpy(o + 4, &s_mission.start[at + 4], 4);
+                            LOG("Retry: counter %d back to %d for the fail path", (int)Field(line, FObj), *reinterpret_cast<int32_t*>(o + 4));
+                        }
+                break;
             case CmdDisable:
+                // mission_lock: a locked start trigger fired 
+                // (e.g. level intro missions because player spawns on it)
+                // its process skips the job, the AP lock switches it on once unlocked
+                if (int32_t type, handle; s_startLocked && !s_jumpField && A.Triggers &&
+                    ScriptObjectHandle(Field(line, FObj), type, handle) && (type == kObjTrigger || type == kObjCarTrigger) &&
+                    handle >= 0 && handle < 210 && *reinterpret_cast<const int32_t*>(A.Triggers + handle * L.TriggerSize) == 3)
+                    if (const int goesOn = s_startLocked(Field(line, FObj)))
+                    {
+                        s_jumpField = &Field(line, FSucc);
+                        s_jumpOriginal = *s_jumpField;
+                        *s_jumpField = goesOn;
+                        LOG("AP: locked mission start %d fired, its process goes on at %d", (int)Field(line, FObj), goesOn);
+                        break;
+                    }
+                // the player spawns on this mission's trigger, so it starts before the level setup is done
+                // remember it in s_earlyJob and save its start for Quick Retry after the setup
+                if (int32_t type, handle; !s_startTaken && !s_jumpField && A.Triggers &&
+                    ScriptObjectHandle(Field(line, FObj), type, handle) && type == kObjTrigger && handle >= 0 && handle < 210 &&
+                    *reinterpret_cast<const int32_t*>(A.Triggers + handle * L.TriggerSize) == 3 && JobStart(type, line))
+                {
+                    s_earlyJob = {};
+                    s_earlyJob.trigger = Field(line, FObj);
+                    s_earlyJob.proc = proc;
+                    s_earlyJob.label = LineLabel((int)((reinterpret_cast<uintptr_t>(line) - A.ScriptLines) / L.LineSize));
+                    s_earlyJob.first.assign(ObjectSlot(0), ObjectSlot(0) + ObjectSlotCount() * L.ScriptObjSize);
+                    LOG("Start trigger %d fired before the level setup, its retry start follows the setup", (int)Field(line, FObj));
+                    break;
+                }
+                // a mission starts: first end side processes that an earlier try left behind
+                if (int32_t type, handle; s_startTaken && !s_jumpField && !s_mission.active && A.Triggers &&
+                    ScriptObjectHandle(Field(line, FObj), type, handle) && (type == kObjTrigger || type == kObjCarTrigger) &&
+                    handle >= 0 && handle < 210 && *reinterpret_cast<const int32_t*>(A.Triggers + handle * L.TriggerSize) == 3 &&
+                    JobStart(type, line))
+                    EndJobSideProcs(line, proc);
+                // the script switches off a trigger that just fired (state 3):
+                // if it starts a mission, save the start for Quick Retry.
+                // also done with Quick Retry off because IdleArrow needs to know that a mission runs
+                if (int32_t type, handle; !s_mission.active && A.Triggers &&
+                    ScriptObjectHandle(Field(line, FObj), type, handle) && (type == kObjTrigger || type == kObjCarTrigger) &&
+                    handle >= 0 && handle < 210 && (std::find(s_startTriggers.begin(), s_startTriggers.end(), handle) != s_startTriggers.end() ||
+                                                    std::find(s_armedLater.begin(), s_armedLater.end(), handle) != s_armedLater.end()))
+                {
+                    const int32_t state = *reinterpret_cast<const int32_t*>(A.Triggers + handle * L.TriggerSize);
+                    const bool start = JobStart(type, line);
+                    LOG("Start trigger %d switched off in state %d%s", (int)Field(line, FObj), state,
+                        !start ? ", no mission" : state == 3 ? ", kept for a retry" : "");
+                    if (state != 3 || !start)
+                        break;
+                    // a car or spot on the way (a frenzy car, a bonus) does not replace the mission's start
+                    if (proc != s_candidate.proc && CandidateRuns())
+                    {
+                        LOG("Mission from trigger %d still runs, its retry start stays", s_candidate.trigger);
+                        break;
+                    }
+                    s_candidate = MissionLog();
+                    s_candidate.proc = proc;
+                    s_candidate.label = LineLabel((int)((reinterpret_cast<uintptr_t>(line) - A.ScriptLines) / L.LineSize));
+                    s_candidate.trigger = Field(line, FObj);
+                    s_candidate.slots = ObjectSlotCount();
+                    s_candidate.start.assign(ObjectSlot(0), ObjectSlot(0) + s_candidate.slots * L.ScriptObjSize);
+                    CaptureScriptCars(s_candidate.cars);
+                }
                 // Direkt nach dem Abheben schaltet das Skript seine Telefongruppe ab; ihr ENABLE beendet die Mission
                 if (s_mission.active && GetTickCount() - s_mission.startTick < kGroupWindow && IsPhoneGroup(Field(line, FObj)) &&
                     std::find(s_mission.groups.begin(), s_mission.groups.end(), Field(line, FObj)) == s_mission.groups.end())
@@ -4828,6 +6011,14 @@ namespace gta1
                 }
                 break;
             case CmdEnable:
+                // the script switched the mission's trigger back on,
+                // the mission didn't start -> forget its saved start
+                // happens in Vice City when the player walks up to the phone but doesn't answer it
+                // for some reason they use triggers in front of the phone........
+                if (Field(line, FObj) == s_candidate.trigger)
+                    s_candidate = MissionLog();
+                if (IsPhoneGroup(Field(line, FObj)))
+                    s_jobLevel = ~0u;   // EndJobSideProcs: the job's ending switched its booth back on
                 if (s_mission.active && IsPhoneGroup(Field(line, FObj)))
                 {
                     if (s_mission.groups.empty() ||
@@ -4956,6 +6147,14 @@ namespace gta1
         return s_quickRetry;
     }
 
+    void SetMissionGate(bool (*gate)(int, bool))
+    {
+        s_missionGate = gate;
+        s_phoneGate = gate;
+    }
+
+    void SetStartLock(int (*locked)(int)) { s_startLocked = locked; }
+
     bool SetScriptEventCallback(void (*cb)(ScriptEvent event, int value))
     {
         if (!EnableScriptHook())
@@ -4966,11 +6165,50 @@ namespace gta1
 
     bool MissionActive() { return s_mission.active; }
 
+    void SetIdleArrow(int line) { s_idleArrow = line; }
+
+    void SetLevelExit(int open) { s_levelExit = open; }
+
+    void SetStorylines(const std::vector<Storyline>& lines, int running, bool (*unlocked)(int end))
+    {
+        s_story = lines;
+        s_storyRunning = running;
+        s_storyUnlocked = unlocked;
+        if (s_supported && A.ScriptLines)
+            RememberPhones();
+    }
+
+    void SetOpenAtStart(const std::vector<std::pair<int, int>>& lines)
+    {
+        std::lock_guard<std::mutex> lock(s_openMutex);
+        s_openAtStart = lines;
+    }
+
+    int StorylinePhone(int phone)
+    {
+        for (const Storyline& s : s_story)
+        {
+            if (s.phone != phone)
+                continue;
+            int locked = -1;
+            for (const int end : s.ends)
+                if (!StoryPassed(end))
+                {
+                    if (s_storyUnlocked && s_storyUnlocked(end))
+                        return -1;
+                    if (locked < 0)
+                        locked = end;
+                }
+            return locked;
+        }
+        return -2;
+    }
+
     // ---- Spielstände ----
 
     namespace
     {
-        constexpr int kScriptLines = 5000, kProcBlockSize = 0x4A0, kTriggerCount = 210;
+        constexpr int kProcBlockSize = 0x4A0, kTriggerCount = 210;
 
         uint32_t Fnv(uint32_t h, const void* data, size_t n)
         {
@@ -5071,8 +6309,14 @@ namespace gta1
     static void CaptureDoors(std::vector<uint8_t>& out)
     {
         out.clear();
+        // saved value per door: 0 = on (opens for the player), 1 = off and closed, 3 = off and open
+        // a mission can leave a door open and switch it off, then it stays open for good
         for (int i = 0, n = DoorCount(); i < n; ++i)
-            out.push_back(*reinterpret_cast<const int32_t*>(DoorAt(i) + L.DoorOff) != 0);
+        {
+            const bool off = *reinterpret_cast<const int32_t*>(DoorAt(i) + L.DoorOff) != 0;
+            const int32_t state = *reinterpret_cast<const int32_t*>(DoorAt(i) + L.DoorState);
+            out.push_back(!off ? 0 : A.DoorOpen && (state == 0 || state == 2) ? 3 : 1);   // state 0: open, 2: opening
+        }
     }
 
     // Missionspfeil und roter Pfeil. Sie stehen in keiner Skript-Tabelle: ohne sie zeigte der Pfeil nach dem Laden
@@ -5150,14 +6394,22 @@ namespace gta1
         {
             const int32_t state = *reinterpret_cast<const int32_t*>(DoorAt(i) + L.DoorState);
             int32_t& off = *reinterpret_cast<int32_t*>(DoorAt(i) + L.DoorOff);
-            if (state == 2 || state == 3 || (off != 0) == (in[i] != 0))
+            if (state == 2 || state == 3)
                 continue;
-            if (in[i])
-                --on;
-            else
-                ++on;
-            off = in[i] ? 1 : 0;
-            ++changed;
+            if ((off != 0) != (in[i] != 0))
+            {
+                if (in[i])
+                    --on;
+                else
+                    ++on;
+                off = in[i] ? 1 : 0;
+                ++changed;
+            }
+            if (in[i] == 3 && state == 1 && A.DoorOpen)
+            {
+                reinterpret_cast<void(__cdecl*)(int32_t)>(A.DoorOpen)(i);
+                LOG("Save: door %d opened again", i);
+            }
         }
         return changed;
     }
@@ -5168,7 +6420,7 @@ namespace gta1
     // CARTRIGGER fand nichts mehr zum Einsteigen, CHECK_CAR und IS_GOAL_DEAD sahen ein fremdes oder kein Fahrzeug.
     namespace
     {
-        constexpr int32_t kObjCar = 0, kObjTelephone = 7, kObjFutureCar = 29;
+        constexpr int32_t kObjCar = 0, kObjFutureCar = 29;
 
         struct ScriptCar
         {
@@ -5277,8 +6529,12 @@ namespace gta1
 
     // Nach dem Zurückschreiben der Objekttabelle: jedes Fahrzeug-Objekt wieder mit seinem Fahrzeug verbinden.
     // haveSaved: der Stand hat die Fahrzeuge (ab Version 7); ältere nur so weit, wie die Fahrzeuge noch da sind
-    static void RestoreScriptCars(const std::vector<uint8_t>& in, bool haveSaved)
+    // retry: the car the player sits in stays where it is
+    static void RestoreScriptCars(const std::vector<uint8_t>& in, bool haveSaved, bool retry)
     {
+        int playerCar = -1, playerModel;
+        if (retry && !PlayerCar(playerCar, playerModel))
+            playerCar = -1;
         if (!ScriptCarsAvailable())
             return;
         const int slots = ObjectSlotCount();
@@ -5328,7 +6584,7 @@ namespace gta1
                     PlaceScriptCar(car, *r);
                     ++created;
                 }
-                else
+                else if (car != playerCar)
                 {
                     float x, y, z;
                     int angle;
@@ -5602,6 +6858,50 @@ namespace gta1
         return false;
     }
 
+    bool GiveCrate(int type, int amount)
+    {
+        const int p = LocalPlayerIndex();
+        int ctrl = -1;
+        const GtaPos* pos = A.CratePickupFn && s_crateCreate && InGame() && p >= 0 && !IsPlayerDead() ? ControlledPos(p, ctrl) : nullptr;
+        if (!pos)
+            return false;
+        int32_t x = pos->x;
+        const int32_t y = pos->y, z = pos->z;
+        for (int i = 0; i < kCrates; ++i)   // keep clear of a crate on exactly this spot
+            if (CrateEntry(i)[3] != -1 && CrateEntry(i)[0] == x && CrateEntry(i)[1] == y)
+                ++x, i = -1;
+        if (!s_crateCreate(type, amount, x, y, z))
+            return false;   // crate table or object list full
+        s_giving = true;
+        reinterpret_cast<void(__cdecl*)(int32_t, int32_t, int32_t, int32_t)>(A.CratePickupFn)(p, x, y, 0);
+        s_giving = false;
+        return true;
+    }
+
+    bool AddScore(int points)
+    {
+        const int p = LocalPlayerIndex();
+        if (!A.PlayerScore || !InGame() || p < 0 || IsPlayerDead())
+            return false;
+        *reinterpret_cast<int32_t*>(A.PlayerScore + p * L.PlayerStride) += points;
+        return true;
+    }
+
+    bool GetPlayerStock(PlayerStock& out)
+    {
+        const int p = LocalPlayerIndex();
+        if (p < 0 || !A.PlayerAmmo || !A.PlayerArmor || !A.PlayerJailCard || !A.PlayerLives || !A.PlayerWanted)
+            return false;
+        const uintptr_t po = p * L.PlayerStride;
+        for (int i = 0; i < 4; ++i)
+            out.ammo[i] = reinterpret_cast<const uint8_t*>(A.PlayerAmmo + po)[i];
+        out.armor = *reinterpret_cast<const int16_t*>(A.PlayerArmor + po);
+        out.jailCard = *reinterpret_cast<const uint8_t*>(A.PlayerJailCard + po);
+        out.lives = *reinterpret_cast<const uint8_t*>(A.PlayerLives + po);
+        out.wanted = *reinterpret_cast<const int32_t*>(A.PlayerWanted + po);
+        return true;
+    }
+
     static void CaptureCrates(std::vector<uint8_t>& out)
     {
         out.clear();
@@ -5766,6 +7066,7 @@ namespace gta1
                 ++silenced;
             }
 
+        RememberPhones();   // a phone answered in the save gets its handle back from the fresh level (StoryJump)
         // Skriptfiguren, die es im laufenden Level nicht gibt, jetzt aufstellen (braucht noch dessen Skriptzustand)
         const std::vector<std::pair<int, int32_t>> peds = PrepareScriptPeds(in);
 
@@ -5784,7 +7085,7 @@ namespace gta1
         const int doors = RestoreDoors(in.doors);
         if (doors)
             LOG("Spielstand: %d Tore umgeschaltet", doors);
-        RestoreScriptCars(in.cars, in.hasCars);
+        RestoreScriptCars(in.cars, in.hasCars, false);
         RestoreArrows(in.arrows, in.objects);   // nach Fahrzeugen und Figuren: Pfeile auf sie bekommen deren jetzige Nummer
         if (in.hasCrates)
             RestoreCrates(in.crates);
@@ -5817,6 +7118,7 @@ namespace gta1
                 silenced, links ? RearmPhoneTriggers() : 0, ended);
         }
         s_mission = MissionLog();
+        s_candidate = MissionLog();
         s_phones = PhoneGroup();
         memset(s_failedAt, 0, sizeof(s_failedAt));
         s_failedCount = 0;

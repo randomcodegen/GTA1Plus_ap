@@ -1,5 +1,6 @@
 #include "firebomb.h"
 
+#include "ap.h"
 #include "config.h"
 #include "controls.h"
 #include "gta1.h"
@@ -49,7 +50,8 @@ namespace firebomb
         // Mengen ab 100 sind Amokläufe und bleiben unberührt.
         void ConvertCrate(int& type, int& amount, int x, int y)
         {
-            if (!g_cfg.firebomb || (type != 1 && type != 2) || amount >= 100)
+            // AP game keeps vanilla crates: the item pool and refills match the original content
+            if (!g_cfg.firebomb || (type != 1 && type != 2) || amount >= 100 || !ap::SaveFolder().empty())
                 return;
             uint32_t h = static_cast<uint32_t>(x) * 2654435761u ^ static_cast<uint32_t>(y) * 40503u;
             h ^= h >> 15;

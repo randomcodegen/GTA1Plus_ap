@@ -40,6 +40,7 @@ namespace gta1
     bool Supported();
     void SetHudCallback(void (*cb)()); // läuft nach jedem HUD-Zeichnen im Spiel
     bool InGame();                 // HUD wurde in den letzten 500 ms gezeichnet
+    bool ScriptStarted();          // this level's mission script runs (before the HUD shows)
     unsigned HudCount();
     bool GetPlayer(Player& out);
 
@@ -57,6 +58,8 @@ namespace gta1
 
     // Läuft jeden Frame nach der Simulation direkt vor dem Zeichnen der Welt (Spiel-Thread)
     void SetPreRenderCallback(void (*cb)());
+    // true while the mod's menu pauses the game: its loop then draws at 60 fps (game thread)
+    void SetMenuPausedCallback(bool (*cb)());
     // Schussrichtung des Spielers, wenn sie von der Blickrichtung abweicht (Seitwärtslaufen), sonst -1
     void SetPlayerFireAngle(int angle);
 
@@ -151,6 +154,22 @@ namespace gta1
     // Kisten: convert darf beim Aufstellen Typ und Menge ändern (x, y wie im Spiel), picked läuft, wenn ein Spieler
     // eine Kiste vom Typ 5 aufhebt (sonst passiert dabei nichts)
     bool HookCrates(void (*convert)(int& type, int& amount, int x, int y), void (*picked)(int player, int amount));
+    // game thread only: 
+    // crate hooks and calls below: (crates need HookCrates first)
+    void WatchCrates(void (*placed)(int obj, int type, int amount, int x, int y),   // crate placed. obj: its script object or -1
+                     bool (*picked)(int player, int type, int amount, int x, int y),   // crate picked up. true: skip vanilla effect
+                     int (*claim)(int x, int y));   // can player take it? 1: always, -1: never, 0: vanilla behaviour
+    // x and y are in blocks, -1 if unknown
+
+    // gives the player a crate's content, even at full ammo. false: not possible right now
+    bool GiveCrate(int type, int amount);
+    bool AddScore(int points);   // false: not in a level or dead
+
+    struct PlayerStock
+    {
+        int ammo[4], armor, jailCard, lives, wanted;   // ammo of weapons 1 to 4, wanted: cop heads in the HUD
+    };
+    bool GetPlayerStock(PlayerStock& out);
     // Waffensymbol im HUD des Spiels: solange selected(ammo) true liefert, zeigt es statt der Faust den Kanister
     bool HookFirebombHud(bool (*selected)(int& ammo));
     int  PlayerWeapon();           // Waffe des lokalen Spielers: 0 Faust, 1 Pistole .. 4 Flammenwerfer; -1 unbekannt
@@ -196,8 +215,40 @@ namespace gta1
 
     // Ereignisse aus dem Missionsskript (Spiel-Thread): Ansage mit Textnummer, geschaffte Mission (bei Telefonmissionen,
     // sobald das Skript die Telefongruppe wieder einschaltet - in San Andreas also am Ende einer ganzen Kette)
-    enum class ScriptEvent { Brief, MissionEnd };
+    // MissionLine: a mission was passed, value = its MISSION_END line
+    // LevelEnd: the level is over
+    // FrenzyPassed: a kill frenzy was passed, value = its FRENZY_CHECK line
+    enum class ScriptEvent { Brief, MissionEnd, MissionLine, LevelEnd, FrenzyPassed };
     bool SetScriptEventCallback(void (*cb)(ScriptEvent event, int value));
+    // level menu, start: Enter was pressed. returns 1: open, 0: locked (hidden), -1: leave the menu as it is
+    void SetLevelGate(int (*gate)(int section, bool start));
+    // can this phone be used? if not, it stays silent. tell: show the player what is missing
+    void SetMissionGate(bool (*gate)(int obj, bool tell));
+    // asked when a mission's trigger fires. returns 0: open
+    // otherwise locked: label the script goes on at, -1 = end the process
+    void SetStartLock(int (*locked)(int obj));
+    void SetLevelExit(int open);   // 1: open, 0: closed, -1: opens by score as usual
+
+    // San Andreas: missions that one phone starts in a row, details at STORYLINES in the apworlds missions.py
+    struct Storyline
+    {
+        int phone = -1, taken = -1;              // the phone, and the counter that says it was answered
+        std::vector<int> ends, starts;           // MISSION_END line and start label of each mission
+        int after = 0;                           // label after the last mission
+        std::vector<std::pair<int, int>> also;   // more labels that lead to a mission: label, index of the mission
+    };
+    // running: counter that is 1 while a storyline runs
+    // unlocked: is the mission with this MISSION_END line unlocked?
+    void SetStorylines(const std::vector<Storyline>& lines, int running, bool (*unlocked)(int end));
+    // -2: not a storyline phone, -1: not locked, otherwise the MISSION_END line of its locked mission
+    int  StorylinePhone(int phone);
+
+    // phones to switch on at the next level start:
+    // label of the DISABLE line that switches them off, and their object
+    void SetOpenAtStart(const std::vector<std::pair<int, int>>& lines);
+    // object the arrow points to between missions.
+    // -1: none, -2: leave the arrow to the game
+    void SetIdleArrow(int line);
     // Eine Telefonmission läuft gerade (auch gescheitert, solange der neue Versuch aussteht)
     bool MissionActive();
     // Text zur Nummer aus den Texten des Spiels (FXT), leer wenn unbekannt
@@ -217,7 +268,7 @@ namespace gta1
         int16_t angle = 0;
         std::vector<uint8_t> objects, procBlock, procState, lines;
         std::vector<uint8_t> triggers;          // leer bei Spielständen der Version 1
-        std::vector<uint8_t> doors;             // je Tor 1 = aus; leer bei Spielständen bis Version 2
+        std::vector<uint8_t> doors;             // per door: 0 = on, 1 = off, 3 = off and open
         std::vector<uint8_t> arrows;            // Missionspfeil und roter Pfeil; leer bis Version 3
         std::vector<uint8_t> cars;              // Fahrzeuge der Skriptobjekte (Ort, Modell)
         bool hasCars = false;                   // cars ist gespeichert (ab Version 7)
@@ -335,4 +386,10 @@ namespace gta1
     bool ScriptTrigger(int line, int& kind, int& state, float& x, float& y);
     // Fahrzeug aus der Objektzeile <line> (PARKED ...): Ort in Blöcken; false, solange es nicht da oder ein Wrack ist
     bool ScriptCarPos(int line, float& x, float& y);
+    // locks (1) or unlocks (0) the doors of a mission car, -1 changes nothing
+    // line: the car's script object
+    // returns whether they were locked before the call (1 or 0), or -1 if there is no such car
+    int ScriptCarDoorLock(int line, int lock);
+    bool ScriptPhonePos(int line, float& x, float& y);   // phone from object line <line>, in blocks
+    bool SetScriptTriggerState(int line, int state);     // trigger from object line <line>: 1 armed, 4 off as DISABLE
 }

@@ -428,6 +428,20 @@ void Canvas::BeginLayer(int x, int y, int w, int h)
         std::fill_n(Row(y + j) + x, w, 0u);
 }
 
+void Canvas::FadeLayer(int x, int y, int w, int h, int alpha)
+{
+    if (alpha >= 255 || !Clip(x, y, w, h))
+        return;
+    // the colours are stored already multiplied by alpha, so fading has to
+    // scale them too (not only the alpha byte)
+    for (int j = 0; j < h; ++j)
+    {
+        uint8_t* p = reinterpret_cast<uint8_t*>(Row(y + j) + x);
+        for (int i = 0; i < w * 4; ++i)
+            p[i] = static_cast<uint8_t>(p[i] * alpha / 255);
+    }
+}
+
 void Canvas::Composite(const SurfaceView& v, int x, int y, int w, int h)
 {
     m_layer = false;

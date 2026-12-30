@@ -58,6 +58,7 @@ struct Config
     // [Keys]
     int mapKey          = 'M';
     int minimapKey      = 'N';
+    int consoleKey      = 0x79;   // F10, Archipelago console
     int moveUpKey       = 'W';
     int moveLeftKey     = 'A';
     int moveDownKey     = 'S';
@@ -65,6 +66,8 @@ struct Config
     int enterExitKey    = 'F';
     int prevWeaponKey   = 'Q';     // zusätzlich zu den Tasten aus den Spieleinstellungen und dem Mausrad
     int nextWeaponKey   = 'E';
+    // Archipelago stock: pistol, machine gun, rocket launcher, flamethrower, armour, jail card, bribe, extra life
+    int deployKeys[8]   = { '1', '2', '3', '4', '5', '6', '7', '8' };
 
     // [PlayerColors] Farbvariante der Spielfigur je Charakter (0 = wie im Original)
     int playerColors[8] = { 0, 1, 31, 35, 40, 44, 0, 50 };

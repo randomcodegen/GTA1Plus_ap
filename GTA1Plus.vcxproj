@@ -39,6 +39,12 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <!-- APCpp checkout (randomcodegen/APCpp, cloned with submodules): APCPP_SOURCE_DIR or Documents\projects\APCpp -->
+  <PropertyGroup>
+    <APCppDir Condition="'$(APCppDir)'=='' And '$(APCPP_SOURCE_DIR)'!=''">$(APCPP_SOURCE_DIR)</APCppDir>
+    <APCppDir Condition="'$(APCppDir)'==''">$(USERPROFILE)\Documents\projects\APCpp</APCppDir>
+    <APCppBuild>$(SolutionDir)build\apcpp</APCppBuild>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <LinkIncremental>false</LinkIncremental>
     <TargetExt>.asi</TargetExt>
@@ -85,8 +91,23 @@
       <AdditionalDependencies>user32.lib;gdi32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(APCppDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>$(APCppBuild)\$(Configuration)\apcpp_all.lib;ws2_32.lib;crypt32.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <PreBuildEvent>
+      <Message>Building APCpp (third_party\apcpp)</Message>
+      <Command>if not exist "$(APCppBuild)\CMakeCache.txt" cmake -S "$(SolutionDir)third_party\apcpp" -B "$(APCppBuild)" -A Win32 -DAPCPP_SOURCE_DIR="$(APCppDir)" || exit /b 1
+cmake --build "$(APCppBuild)" --config $(Configuration) --target apcpp_all -- -nologo -v:minimal</Command>
+    </PreBuildEvent>
+  </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="src\ap.h" />
     <ClInclude Include="src\canvas.h" />
+    <ClInclude Include="src\console.h" />
     <ClInclude Include="src\citymap.h" />
     <ClInclude Include="src\config.h" />
     <ClInclude Include="src\ddhook.h" />
@@ -115,7 +136,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="src\ap.cpp" />
     <ClCompile Include="src\canvas.cpp" />
+    <ClCompile Include="src\console.cpp" />
     <ClCompile Include="src\citymap.cpp" />
     <ClCompile Include="src\config.cpp" />
     <ClCompile Include="src\ddhook.cpp" />

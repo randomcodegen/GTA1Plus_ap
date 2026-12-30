@@ -27,3 +27,9 @@
 
 # local stuff
 /local/
+
+# APCpp build (third_party/apcpp)
+/build/
+
+# Python cache
+__pycache__/

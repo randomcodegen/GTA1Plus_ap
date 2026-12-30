@@ -1,6 +1,8 @@
 #include "overlay.h"
 #include "canvas.h"
 #include "citymap.h"
+#include "ap.h"
+#include "console.h"
 #include "config.h"
 #include "controls.h"
 #include "ddhook.h"
@@ -8,6 +10,7 @@
 #include "firebomb.h"
 #include "gta1.h"
 #include "heli.h"
+#include "hooks.h"
 #include "hudscale.h"
 #include "log.h"
 #include "nav.h"
@@ -416,7 +419,8 @@ namespace overlay
         // Orte: Lackiererei grün mit Sprühdose, Bombenladen rot mit Bombe, Autokran gelb mit Kran, Hubschrauber blau;
         // Missionsstarts: Telefon türkis, Auto mit Auftrag orange, Kill Frenzy magenta mit Totenkopf; Belohnung grün mit Paket
         constexpr uint32_t kPoiColors[(int)pois::Kind::Count] = { 0x1F9D6B, 0xC62828, 0xE0A21A, 0x2F6FD0,
-                                                                  0x139DB3, 0xEF7417, 0xC8226A, 0x7CB342 };
+                                                                  0x139DB3, 0xEF7417, 0xC8226A, 0x7CB342,
+                                                                  0xF2C230, 0x8B5A2B, 0xD32F2F };   // checks: mission, crate, frenzy
 
         void FillRect(Canvas& c, float x0, float y0, float x1, float y1, uint32_t color)
         {
@@ -427,6 +431,13 @@ namespace overlay
         // Plakette mit Umriss und Zeichen; r = Radius, das Zeichen ist auf ein Raster von 20 Einheiten ausgelegt
         void DrawPoiIcon(Canvas& c, float x, float y, float r, pois::Kind kind)
         {
+            if (kind >= pois::Kind::CheckMission)   // AP checks: draw square
+            {
+                const float h = r * 0.65f, o = std::max(1.5f, r * 0.16f);
+                FillRect(c, x - h - o, y - h - o, x + h + o, y + h + o, 0x101418);
+                FillRect(c, x - h, y - h, x + h, y + h, kPoiColors[(int)kind]);
+                return;
+            }
             c.Circle(x, y, r + std::max(1.5f, r * 0.16f), 0x101418);
             c.Circle(x, y, r, kPoiColors[(int)kind]);
             const float u = r / 10.0f;
@@ -526,6 +537,20 @@ namespace overlay
             }
         }
 
+        // mission_lock: only show mission markers on the map if the mission is unlocked.
+        // a phone booth is shown if at least one of its phones is unlocked
+        bool StartShown(const pois::Poi& p)
+        {
+            if (p.kind == pois::Kind::Frenzy)
+                return true;
+            if (p.obj < 0)
+                return ap::MissionGate(-1, false);
+            for (int k = 0; k < p.count; ++k)
+                if (ap::MissionGate(p.obj + k, false))
+                    return true;
+            return false;
+        }
+
         // Route, Missionsziele und Wegpunkte für einen Kartenausschnitt; (ox, oy) = Bildschirmmitte des Ausschnitts
         void DrawNav(Canvas& c, float ox, float oy, float cx, float cy, float ppb, float markerR, bool numbers)
         {
@@ -538,6 +563,9 @@ namespace overlay
                 for (const pois::Poi& p : pois::Current())
                     DrawPoiIcon(c, X(p.x), Y(p.y), poiR, p.kind);
             for (const pois::Poi& p : pois::Missions(g_cfg.missions))
+                if (StartShown(p))
+                    DrawPoiIcon(c, X(p.x), Y(p.y), poiR, p.kind);
+            for (const pois::Poi& p : ap::Checks())
                 DrawPoiIcon(c, X(p.x), Y(p.y), poiR, p.kind);
             float px, py;
             if (pois::Prize(px, py))
@@ -780,8 +808,9 @@ namespace overlay
 
         void LoadGame()
         {
-            // load popup at level start loads into the fresh level once it is set up, the pause menu restarts the level first
-            bool restarting = g_confirmKind == Confirm::StartLoad;
+            // level is still starting: load the save as soon as it is ready
+            // level is already being played: restart it first, then load the save
+            bool restarting = g_confirmKind == Confirm::StartLoad || !saves::LevelReady();
             const char* error = restarting ? saves::LoadWhenReady() : saves::LoadWithRestart(restarting);
             if (error)
             {
@@ -861,9 +890,7 @@ namespace overlay
                     ShowStatus(text::Get(text::SaveFailed), true);
                 break;
             case Item::Load:
-                if (!saves::LevelReady())
-                    ShowStatus(text::Get(text::LevelStarting), true);
-                else if (!gta1::IsPlayerOnFoot())
+                if (!gta1::IsPlayerOnFoot())
                     ShowStatus(text::Get(text::OnFootOnly), true);
                 else if (saves::HasSave())
                     OpenConfirm(Confirm::Load);
@@ -1621,11 +1648,15 @@ namespace overlay
                     for (const pois::Poi& p : pois::Current())
                         present[(int)p.kind] = true;
                 for (const pois::Poi& p : pois::Missions(g_cfg.missions))
-                    present[(int)p.kind] = true;
+                    present[(int)p.kind] |= StartShown(p);
                 float prizeX, prizeY;
                 present[(int)pois::Kind::Prize] = pois::Prize(prizeX, prizeY);
-                const text::Id names[(int)pois::Kind::Count] = { text::PoiSpray, text::PoiBombShop, text::PoiCrane, text::HeliName,
-                                                                 text::PoiPhone, text::PoiCarMission, text::PoiFrenzy, text::PoiPrize };
+                for (const pois::Poi& p : ap::Checks())
+                    present[(int)p.kind] = true;
+                const wchar_t* const names[(int)pois::Kind::Count] = {
+                    text::Get(text::PoiSpray), text::Get(text::PoiBombShop), text::Get(text::PoiCrane), text::Get(text::HeliName),
+                    text::Get(text::PoiPhone), text::Get(text::PoiCarMission), text::Get(text::PoiFrenzy), text::Get(text::PoiPrize),
+                    L"Mission check", L"Crate check", L"Frenzy check" };
                 const float ir = g_fonts.smallPx * 0.55f;
                 const int gap = m / 2, itemGap = m, lh = g_fonts.smallPx + m / 2;
                 const int maxW = mapW * 3 / 4;
@@ -1635,7 +1666,7 @@ namespace overlay
                 {
                     if (!present[k])
                         continue;
-                    const int w = (int)(ir * 2) + 4 + c.TextWidth(text::Get(names[k]), g_fonts.smallFont) + itemGap;
+                    const int w = (int)(ir * 2) + 4 + c.TextWidth(names[k], g_fonts.smallFont) + itemGap;
                     if (!rows.back().empty() && rowW.back() + w > maxW)
                     {
                         rows.emplace_back();
@@ -1656,8 +1687,8 @@ namespace overlay
                     {
                         DrawPoiIcon(c, lx + ir, ly + lh * 0.5f, ir, (pois::Kind)k);
                         lx += (int)(ir * 2) + 4;
-                        c.Text(lx, ly + (lh - g_fonts.smallPx) / 2 - 1, text::Get(names[k]), g_fonts.smallFont, 0xE6E9ED, TA_LEFT | TA_TOP, false);
-                        lx += c.TextWidth(text::Get(names[k]), g_fonts.smallFont) + itemGap;
+                        c.Text(lx, ly + (lh - g_fonts.smallPx) / 2 - 1, names[k], g_fonts.smallFont, 0xE6E9ED, TA_LEFT | TA_TOP, false);
+                        lx += c.TextWidth(names[k], g_fonts.smallFont) + itemGap;
                     }
                 }
 
@@ -1755,6 +1786,325 @@ namespace overlay
             }
             for (int y = 0; y < v.height; ++y)
                 memcpy(v.Row(y), &g_cache[(size_t)y * rowBytes], rowBytes);
+        }
+        // ### Archipelago console ###
+        enum class ConsoleState { Closed, Requested, Open };
+        ConsoleState g_console = ConsoleState::Closed;
+        DWORD g_consoleRequestTick = 0;
+        bool  g_consolePaused = false, g_consoleDirty = false;
+        unsigned g_consoleVersion = 0;
+        HFONT g_consoleFont = nullptr;
+        // main menu: the game draws in 8 bit there without the page flips the overlay uses,
+        // so the console is a layered window over the game window
+        bool  g_consoleWindowed = false;
+        HWND  g_consoleGame = nullptr, g_consoleWnd = nullptr;
+        Canvas g_consoleCanvas;
+        int   g_consoleFontPx = 0;
+
+        HFONT ConsoleFont(int px)
+        {
+            if (px != g_consoleFontPx)
+            {
+                if (g_consoleFont)
+                    DeleteObject(g_consoleFont);
+                g_consoleFont = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                            CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+                g_consoleFontPx = px;
+            }
+            return g_consoleFont;
+        }
+
+        void OpenConsoleNow(SurfaceView& v)
+        {
+            if (!v.fmt.Supported())
+            {
+                g_console = ConsoleState::Closed;
+                return;
+            }
+            CaptureBackground(v);
+            if (g_cfg.pauseGame && gta1::IsSinglePlayer() && gta1::RunState() == 1)
+            {
+                gta1::Pause();
+                g_consolePaused = true;
+            }
+            console::ResetScroll();
+            console::ClearPopups();   // hide popups, the console lists the same messages
+            g_console = ConsoleState::Open;
+            g_consoleDirty = true;
+            g_pumpTick = g_blinkTick = GetTickCount();
+        }
+
+        void CloseConsole()
+        {
+            const bool wasOpen = g_console == ConsoleState::Open;
+            if (g_consolePaused)
+            {
+                gta1::Resume();
+                g_consolePaused = false;
+            }
+            g_console = ConsoleState::Closed;
+            memset(g_held, 0, sizeof(g_held));
+            if (g_consoleWindowed)
+            {
+                if (g_consoleWnd)
+                    ShowWindow(g_consoleWnd, SW_HIDE);
+                return;
+            }
+            if (wasOpen && GetTickCount() - ddhook::LastGameFlipTick() > kNoFlipTime)
+            {
+                g_restore = true;
+                ddhook::PresentOverlay();
+                g_restore = false;
+            }
+        }
+
+        // splits a console message into rows that fit the width (keep color through linebreak)
+        std::vector<console::Line> WrapLine(Canvas& c, const console::Line& line, HFONT font, int width)
+        {
+            std::vector<console::Line> rows(1);
+            int x = 0;
+            for (const console::Span& span : line)
+            {
+                size_t i = 0;
+                while (i < span.text.size())
+                {
+                    // next word with its trailing spaces
+                    size_t j = span.text.find(L' ', i);
+                    j = j == std::wstring::npos ? span.text.size() : span.text.find_first_not_of(L' ', j);
+                    j = j == std::wstring::npos ? span.text.size() : j;
+                    std::wstring word = span.text.substr(i, j - i);
+                    int w = c.TextWidth(word.c_str(), font);
+                    if (x + w > width && x > 0)
+                    {
+                        rows.emplace_back();
+                        x = 0;
+                    }
+                    // a word wider than the whole row: cut it
+                    while (w > width && word.size() > 1)
+                    {
+                        size_t n = word.size() - 1;
+                        while (n > 1 && c.TextWidth(word.substr(0, n).c_str(), font) > width)
+                            --n;
+                        rows.back().push_back({ word.substr(0, n), span.rgb });
+                        rows.emplace_back();
+                        word.erase(0, n);
+                        w = c.TextWidth(word.c_str(), font);
+                    }
+                    rows.back().push_back({ word, span.rgb });
+                    x += w;
+                    i = j;
+                }
+            }
+            return rows;
+        }
+
+        int ConsolePanelHeight(int H)
+        {
+            const int px = std::max(11, H / 42), rowH = px + px / 4;
+            return std::max(rowH * 8, H * 11 / 20);
+        }
+
+        // W x H = the screen, background = draw the picture from opening behind the panel (else a transparent layer)
+        void RenderConsole(Canvas& c, int W, int H, bool background)
+        {
+            if (background && g_bgW == W && g_bgH == H)
+                memcpy(c.Pixels(), g_original.data(), (size_t)W * H * 4);
+            else if (background)
+                c.Fill(0, 0, W, H, 0x101316);
+            const int px = std::max(11, H / 42), rowH = px + px / 4, m = std::max(6, px / 2);
+            const int panelH = ConsolePanelHeight(H);
+            HFONT font = ConsoleFont(px);
+            c.Blend(0, 0, W, panelH, 0x0B0E12, 215);
+            c.Fill(0, panelH - 2, W, 2, kAccent);
+
+            // header: title left, connection right
+            c.Text(m, m / 2, L"Archipelago", font, kAccent, TA_LEFT | TA_TOP, false);
+            c.Text(W - m, m / 2, ap::Status().c_str(), font, 0xB9C0C8, TA_RIGHT | TA_TOP, false);
+
+            // input line at the bottom of the panel, caret goes blink blink
+            const int inputY = panelH - 2 - m / 2 - rowH;
+            c.Blend(0, inputY - m / 4, W, rowH + m / 2, 0x000000, 90);
+            const std::wstring prompt = L"> ", input = console::Input();
+            c.Text(m, inputY, prompt.c_str(), font, kAccent, TA_LEFT | TA_TOP, false);
+            const int inputX = m + c.TextWidth(prompt.c_str(), font);
+            c.Text(inputX, inputY, input.c_str(), font, 0xFFFFFF, TA_LEFT | TA_TOP, false);
+            const std::wstring preview = console::Preview();
+            if (!preview.empty())
+                c.Text(inputX + c.TextWidth(input.c_str(), font), inputY, preview.c_str(), font, 0x6E7680, TA_LEFT | TA_TOP, false);
+            if (g_blink)
+            {
+                const std::wstring before = input.substr(0, console::Caret());
+                c.Fill(inputX + c.TextWidth(before.c_str(), font), inputY, std::max(2, px / 8), px + 2, 0xFFFFFF);
+            }
+
+            // log rows above it, newest at the bottom
+            const int top = m / 2 + rowH + m / 2, bottom = inputY - m / 2;
+            const int rows = std::max(1, (bottom - top) / rowH);
+            std::vector<console::Line> shown;
+            for (const console::Line& line : console::Lines((size_t)rows))
+                for (console::Line& row : WrapLine(c, line, font, W - 2 * m))
+                    shown.push_back(std::move(row));
+            if ((int)shown.size() > rows)
+                shown.erase(shown.begin(), shown.end() - rows);
+            int y = bottom - (int)shown.size() * rowH;
+            for (const console::Line& row : shown)
+            {
+                int x = m;
+                for (const console::Span& s : row)
+                {
+                    c.Text(x, y, s.text.c_str(), font, s.rgb, TA_LEFT | TA_TOP, false);
+                    x += c.TextWidth(s.text.c_str(), font);
+                }
+                y += rowH;
+            }
+        }
+
+        LRESULT CALLBACK ConsoleWndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+        {
+            return m == WM_MOUSEACTIVATE ? MA_NOACTIVATE : DefWindowProcW(w, m, wp, lp);
+        }
+
+        // the game window's client area on screen
+        bool GameClientRect(RECT& rc, POINT& origin)
+        {
+            // cnc-ddraw hooks these to report the game's 640x480:
+            // need to check user32 itself for the real window
+            using GetClientRect_t = BOOL(WINAPI*)(HWND, LPRECT);
+            using ClientToScreen_t = BOOL(WINAPI*)(HWND, LPPOINT);
+            static const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+            static const auto getClientRect = reinterpret_cast<GetClientRect_t>(hooks::FindExport(user32, "GetClientRect"));
+            static const auto clientToScreen = reinterpret_cast<ClientToScreen_t>(hooks::FindExport(user32, "ClientToScreen"));
+            origin = {};
+            return g_consoleGame && getClientRect && clientToScreen && getClientRect(g_consoleGame, &rc) &&
+                   clientToScreen(g_consoleGame, &origin);
+        }
+
+        // click-through and not active: the keyboard stays with the game window
+        HWND CreateOverlayWindow()
+        {
+            static bool s_registered = false;
+            if (!s_registered)
+            {
+                WNDCLASSW wc = {};
+                wc.lpfnWndProc = ConsoleWndProc;
+                wc.hInstance = GetModuleHandleW(nullptr);
+                wc.lpszClassName = L"GTA1PlusConsole";
+                RegisterClassW(&wc);
+                s_registered = true;
+            }
+            HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"GTA1PlusConsole",
+                                     L"", WS_POPUP, 0, 0, 1, 1, g_consoleGame, nullptr, GetModuleHandleW(nullptr), nullptr);
+            if (!w)
+                LOG("Overlay window: CreateWindowEx failed (%lu)", GetLastError());
+            return w;
+        }
+
+        void UpdateConsoleWindow()
+        {
+            RECT rc;
+            POINT origin;
+            if (!GameClientRect(rc, origin))
+                return;
+            const int W = rc.right, H = rc.bottom, panelH = std::min(H, ConsolePanelHeight(H));
+            if (W <= 0 || H <= 0 || !g_consoleCanvas.Resize(W, panelH))
+                return;
+            g_consoleCanvas.BeginLayer(0, 0, W, panelH);
+            RenderConsole(g_consoleCanvas, W, H, false);
+            g_consoleCanvas.EndLayer();
+            GdiFlush();
+            POINT src = {};
+            SIZE size = { W, panelH };
+            BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+            UpdateLayeredWindow(g_consoleWnd, nullptr, &origin, &size, g_consoleCanvas.Dc(), &src, 0, &blend, ULW_ALPHA);
+            g_consoleDirty = false;
+        }
+
+        void OpenConsoleWindow()
+        {
+            if (!g_consoleWnd && !(g_consoleWnd = CreateOverlayWindow()))
+            {
+                g_console = ConsoleState::Closed;
+                return;
+            }
+            console::ResetScroll();
+            console::ClearPopups();   // hide popups, the console lists the same messages
+            g_console = ConsoleState::Open;
+            g_consoleDirty = true;
+            g_blinkTick = GetTickCount();
+            UpdateConsoleWindow();
+            ShowWindow(g_consoleWnd, SW_SHOWNOACTIVATE);
+        }
+
+        void DrawConsole(SurfaceView& v)
+        {
+            const int bpp = v.fmt.BytesPerPixel();
+            const int rowBytes = v.width * bpp;
+            if (g_consoleDirty || g_cacheW != v.width || g_cacheH != v.height || g_cacheFmt != v.fmt)
+            {
+                if (!g_canvas.Resize(v.width, v.height))
+                    return;
+                RenderConsole(g_canvas, v.width, v.height, true);
+                GdiFlush();
+                g_cache.resize((size_t)rowBytes * v.height);
+                for (int y = 0; y < v.height; ++y)
+                    ConvertToSurface(v.fmt, g_canvas.Row(y), &g_cache[(size_t)y * rowBytes], v.width);
+                g_cacheW = v.width;
+                g_cacheH = v.height;
+                g_cacheFmt = v.fmt;
+                g_consoleDirty = false;
+                g_dirty = true;   // the menu renders its own picture into the shared cache next time
+            }
+            for (int y = 0; y < v.height; ++y)
+                memcpy(v.Row(y), &g_cache[(size_t)y * rowBytes], rowBytes);
+        }
+
+        // while the console is open, keys and mouse go to the console, not to the game
+        // Alt combinations like Alt+Tab still work
+        bool ConsoleMessage(const MSG& msg, bool removed)
+        {
+            switch (msg.message)
+            {
+            case WM_KEYUP:
+            case WM_SYSKEYUP:
+                if (removed && msg.wParam < 256)
+                    g_held[msg.wParam] = false;
+                return false;
+            case WM_CHAR:
+                if (removed && msg.wParam != (WPARAM)g_cfg.consoleKey)
+                {
+                    // the window is ANSI: characters arrive in the system code page
+                    const char ch = (char)msg.wParam;
+                    wchar_t w = 0;
+                    if (MultiByteToWideChar(CP_ACP, 0, &ch, 1, &w, 1) == 1)
+                        console::Char(w);
+                }
+                return true;
+            case WM_MOUSEWHEEL:
+                if (removed)
+                    console::Scroll(GET_WHEEL_DELTA_WPARAM(msg.wParam) > 0 ? 3 : -3);
+                return true;
+            case WM_KEYDOWN:
+            case WM_SYSKEYDOWN:
+                break;
+            default:
+                return msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST;
+            }
+            const int vk = (int)(msg.wParam & 0xFF);
+            if (msg.message == WM_SYSKEYDOWN && vk != VK_F10 && vk != g_cfg.consoleKey)
+                return false;
+            if (!removed)
+                return true;
+            if (g_console == ConsoleState::Requested)
+                return true;
+            if (vk == g_cfg.consoleKey || vk == VK_ESCAPE)
+            {
+                CloseConsole();
+                return true;
+            }
+            // the game never sees this key, so it never translates it: make the WM_CHAR for typing here
+            TranslateMessage(&msg);
+            console::Key(vk, GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_CONTROL) < 0);
+            return true;
         }
 
         void DrawHint(SurfaceView& v)
@@ -2082,6 +2432,80 @@ namespace overlay
             c.Composite(v, x, y, bw, bh);
         }
 
+        // AP popup messages:
+        // Each row is a layer in c, handed to done(x, y, w, h)
+        // Returns the height used
+        template <class Done> int RenderPopups(Canvas& c, int W, int H, Done done)
+        {
+            const std::vector<console::Shown> popups = console::Popups();
+            const int px = std::max(11, H / 42), rowH = px + px / 4, m = std::max(6, px / 2);
+            HFONT font = ConsoleFont(px);
+            int y = m;
+            for (const console::Shown& p : popups)
+                for (const console::Line& row : WrapLine(c, p.line, font, W - 4 * m))
+                {
+                    if (y + rowH > H)
+                        return y;
+                    c.BeginLayer(m, y, W - 2 * m, rowH);
+                    c.Blend(m, y, W - 2 * m, rowH, 0x0B0E12, 180);
+                    int x = 2 * m;
+                    for (const console::Span& s : row)
+                    {
+                        c.Text(x, y + px / 8, s.text.c_str(), font, s.rgb, TA_LEFT | TA_TOP, false);
+                        x += c.TextWidth(s.text.c_str(), font);
+                    }
+                    c.FadeLayer(m, y, W - 2 * m, rowH, p.alpha);
+                    done(m, y, W - 2 * m, rowH);
+                    y += rowH;
+                }
+            return popups.empty() ? 0 : y;
+        }
+
+        void DrawPopups(SurfaceView& v)
+        {
+            RenderPopups(g_canvas, v.width, v.height, [&](int x, int y, int w, int h) { g_canvas.Composite(v, x, y, w, h); });
+        }
+
+        // main menu: the overlay can't draw there (see g_consoleWindowed), so popups get a layered window too
+        HWND g_popupWnd = nullptr;
+        Canvas g_popupCanvas;
+        bool g_popupShown = false;
+
+        void UpdateMenuPopups()
+        {
+            static DWORD s_last = 0;
+            const DWORD now = GetTickCount();
+            if (now - s_last < 30)
+                return;
+            s_last = now;
+            RECT rc;
+            POINT origin;
+            int used = 0;
+            if (g_console == ConsoleState::Closed && g_menu == Menu::Closed && !gta1::InGame() && !console::Popups().empty() &&
+                GameClientRect(rc, origin) && rc.right > 0 &&
+                rc.bottom > 0 && g_popupCanvas.Resize(rc.right, rc.bottom))
+            {
+                g_popupCanvas.BeginLayer(0, 0, rc.right, rc.bottom);
+                used = RenderPopups(g_popupCanvas, rc.right, rc.bottom, [](int, int, int, int) {});
+                g_popupCanvas.EndLayer();
+            }
+            if (!used || (!g_popupWnd && !(g_popupWnd = CreateOverlayWindow())))
+            {
+                if (g_popupShown)
+                    ShowWindow(g_popupWnd, SW_HIDE);
+                g_popupShown = false;
+                return;
+            }
+            GdiFlush();
+            POINT src = {};
+            SIZE size = { rc.right, used };
+            BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+            UpdateLayeredWindow(g_popupWnd, nullptr, &origin, &size, g_popupCanvas.Dc(), &src, 0, &blend, ULW_ALPHA);
+            if (!g_popupShown)
+                ShowWindow(g_popupWnd, SW_SHOWNOACTIVATE);
+            g_popupShown = true;
+        }
+
         void DrawInfo(SurfaceView& v)
         {
             Canvas& c = g_canvas;
@@ -2348,6 +2772,8 @@ namespace overlay
             }
             if (!g_toast.empty() && now - g_toastTick < kToastTime && inGame)
                 DrawToast(v);
+            if (inGame)
+                DrawPopups(v);   // the main menu has UpdateMenuPopups
             if (g_cfg.showInfo)
                 DrawInfo(v);
 
@@ -2410,6 +2836,15 @@ namespace overlay
             return;
         }
 
+        if (g_console == ConsoleState::Requested && !g_consoleWindowed)
+            OpenConsoleNow(v);
+        if (g_console == ConsoleState::Open && !g_consoleWindowed)
+        {
+            DrawConsole(v);
+            MaybeDumpFrame(v);
+            return;
+        }
+
         if (g_menu == Menu::Requested)
             OpenNow(v);
 
@@ -2447,6 +2882,10 @@ namespace overlay
 
     bool FilterMessage(const MSG& msg, bool removed)
     {
+        if (!g_consoleGame && msg.hwnd)
+            g_consoleGame = GetAncestor(msg.hwnd, GA_ROOT);   // for the windows over the main menu
+        if (g_console != ConsoleState::Closed)
+            return ConsoleMessage(msg, removed);
         switch (msg.message)
         {
         case WM_KEYUP:
@@ -2483,6 +2922,18 @@ namespace overlay
         if (saves::Reloading())
             return msg.message == WM_KEYDOWN;
 
+        if (vk == g_cfg.consoleKey && !repeat && g_menu != Menu::Requested && g_cfg.consoleKey)   // also over the menu and map
+        {
+            if (removed)
+            {
+                g_console = ConsoleState::Requested;
+                g_consoleRequestTick = GetTickCount();
+                g_consoleWindowed = !gta1::InGame();
+                g_consoleGame = GetAncestor(msg.hwnd, GA_ROOT);
+            }
+            return true;
+        }
+
         if (g_menu != Menu::Closed)
         {
             // Alt-Kombinationen (Alt+Enter von cnc-ddraw, Alt+F4) weiterreichen, alles andere gehört dem Menü
@@ -2515,11 +2966,62 @@ namespace overlay
             }
             return true;
         }
+        for (int i = 0; i < 8; ++i)
+            if (g_cfg.deployKeys[i] && vk == g_cfg.deployKeys[i])
+                return ap::Deploy(i, removed);
         return false;
     }
 
+    bool MenuPausesGame() { return g_menu == Menu::Open && g_pausedByUs; }
+
     void OnPump()
     {
+        if (GetCurrentThreadId() == ddhook::GameThreadId())
+            UpdateMenuPopups();
+        if (g_console != ConsoleState::Closed && GetCurrentThreadId() == ddhook::GameThreadId())
+        {
+            const DWORD now = GetTickCount();
+            if (g_console == ConsoleState::Requested && g_consoleWindowed)
+            {
+                OpenConsoleWindow();
+                if (g_console != ConsoleState::Open)
+                    return;
+            }
+            if (g_console == ConsoleState::Requested)
+            {
+                // the console normally opens with the game's next frame
+                // a paused game draws none, so after 200 ms open it on top of the picture that is on the screen now
+                if (now - g_consoleRequestTick < 200)
+                    return;
+                if (!ddhook::WithFrontBuffer([](SurfaceView& v) { OpenConsoleNow(v); }) || g_console != ConsoleState::Open)
+                {
+                    g_console = ConsoleState::Closed;
+                    return;
+                }
+            }
+            if (now - g_blinkTick >= 500)
+            {
+                g_blink = !g_blink;
+                g_blinkTick = now;
+                g_consoleDirty = true;
+            }
+            if (console::Version() != g_consoleVersion)
+            {
+                g_consoleVersion = console::Version();
+                g_consoleDirty = true;
+            }
+            if (g_consoleWindowed)
+            {
+                if (g_consoleDirty)
+                    UpdateConsoleWindow();
+            }
+            else if (g_consoleDirty && now - ddhook::LastGameFlipTick() > kNoFlipTime && now - g_presentTick > 15)
+            {
+                ddhook::PresentOverlay();
+                g_presentTick = now;
+            }
+            return;
+        }
         if (g_menu == Menu::Closed || GetCurrentThreadId() != ddhook::GameThreadId())
             return;
 
@@ -2574,6 +3076,7 @@ namespace overlay
     }
 
     bool MenuActive() { return g_menu != Menu::Closed; }
+    bool ConsoleOpen() { return g_console != ConsoleState::Closed; }
 
     void InjectKey(int vk)
     {

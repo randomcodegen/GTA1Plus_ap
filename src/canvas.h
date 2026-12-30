@@ -46,6 +46,11 @@ public:
     // Gelesen werden nur halbdurchsichtige Pixel (weiche Kanten).
     void BeginLayer(int x, int y, int w, int h);
     void Composite(const SurfaceView& v, int x, int y, int w, int h);
+    // endlayer kept as is: premultiplied BGRA with alpha, as UpdateLayeredWindow takes it
+    void EndLayer() { m_layer = false; }
+    // make what is drawn in this layer area more transparent (alpha 0..255), before Composite
+    void FadeLayer(int x, int y, int w, int h, int alpha);
+    HDC Dc() const { return m_dc; }
     // Lesen aus der Surface ist langsam: Ebenen mit vielen halbdurchsichtigen Pixeln werden dann deckend
     // gezeichnet (ab halber Deckung), statt jedes Pixel zurückzulesen
     static void SetSlowReadback(bool slow) { s_slowReadback = slow; }

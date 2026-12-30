@@ -8,7 +8,7 @@
 
 Config g_cfg;
 
-static const int kConfigVersion = 31;
+static const int kConfigVersion = 32;
 
 static const char kDefaultIni[] =
     "; GTA1Plus - Settings\r\n"
@@ -16,7 +16,7 @@ static const char kDefaultIni[] =
     "\r\n"
     "[Info]\r\n"
     "; Managed by the mod, please do not change\r\n"
-    "Version=31\r\n"
+    "Version=32\r\n"
     "\r\n"
     "[Language]\r\n"
     "; Text language: auto = same as the game setting, otherwise de, en, fr, it\r\n"
@@ -180,6 +180,8 @@ static const char kDefaultIni[] =
     "Map=M\r\n"
     "; Show/hide the minimap\r\n"
     "Minimap=N\r\n"
+    "; Opens the Archipelago console (0x79 = F10)\r\n"
+    "Console=0x79\r\n"
     "; Twin-stick movement (e.g. change to Z/Q/S/D for AZERTY)\r\n"
     "MoveUp=W\r\n"
     "MoveLeft=A\r\n"
@@ -190,6 +192,15 @@ static const char kDefaultIni[] =
     "; Previous/next weapon, in addition to the keys from the game settings and the mouse wheel\r\n"
     "PrevWeapon=Q\r\n"
     "NextWeapon=E\r\n"
+    "; Archipelago: use an item from your stock immediately\r\n"
+    "UsePistol=1\r\n"
+    "UseMachineGun=2\r\n"
+    "UseRocketLauncher=3\r\n"
+    "UseFlamethrower=4\r\n"
+    "UseArmour=5\r\n"
+    "UseJailCard=6\r\n"
+    "UseBribe=7\r\n"
+    "UseExtraLife=8\r\n"
     "\r\n"
     "[Map]\r\n"
     "; Map style: 0 = textures from the game, 1 = schematic\r\n"
@@ -304,6 +315,7 @@ namespace
         { L"PlayerColors", L"Character8", Kind::Int,  &g_cfg.playerColors[7], nullptr, nullptr },
         { L"Keys",     L"Map",            Kind::Key,  &g_cfg.mapKey,         L"Keys", L"Menu" },
         { L"Keys",     L"Minimap",        Kind::Key,  &g_cfg.minimapKey,     L"Keys", L"Minimap" },
+        { L"Keys",     L"Console",        Kind::Key,  &g_cfg.consoleKey,     nullptr, nullptr },
         { L"Keys",     L"MoveUp",         Kind::Key,  &g_cfg.moveUpKey,      nullptr, nullptr },
         { L"Keys",     L"MoveLeft",       Kind::Key,  &g_cfg.moveLeftKey,    nullptr, nullptr },
         { L"Keys",     L"MoveDown",       Kind::Key,  &g_cfg.moveDownKey,    nullptr, nullptr },
@@ -311,6 +323,14 @@ namespace
         { L"Keys",     L"EnterExit",      Kind::Key,  &g_cfg.enterExitKey,   nullptr, nullptr },
         { L"Keys",     L"PrevWeapon",     Kind::Key,  &g_cfg.prevWeaponKey,  nullptr, nullptr },
         { L"Keys",     L"NextWeapon",     Kind::Key,  &g_cfg.nextWeaponKey,  nullptr, nullptr },
+        { L"Keys",     L"UsePistol",          Kind::Key, &g_cfg.deployKeys[0], nullptr, nullptr },
+        { L"Keys",     L"UseMachineGun",      Kind::Key, &g_cfg.deployKeys[1], nullptr, nullptr },
+        { L"Keys",     L"UseRocketLauncher",  Kind::Key, &g_cfg.deployKeys[2], nullptr, nullptr },
+        { L"Keys",     L"UseFlamethrower",    Kind::Key, &g_cfg.deployKeys[3], nullptr, nullptr },
+        { L"Keys",     L"UseArmour",          Kind::Key, &g_cfg.deployKeys[4], nullptr, nullptr },
+        { L"Keys",     L"UseJailCard",        Kind::Key, &g_cfg.deployKeys[5], nullptr, nullptr },
+        { L"Keys",     L"UseBribe",           Kind::Key, &g_cfg.deployKeys[6], nullptr, nullptr },
+        { L"Keys",     L"UseExtraLife",       Kind::Key, &g_cfg.deployKeys[7], nullptr, nullptr },
         { L"Language", L"Language",       Kind::String, g_cfg.language,      nullptr, nullptr },
         { L"Map",      L"Style",          Kind::Int,  &g_cfg.mapStyle,       L"Overlay", L"MapStyle" },
         { L"Map",      L"MinimapCorner",  Kind::Int,  &g_cfg.minimapCorner,  L"Overlay", L"MinimapCorner" },

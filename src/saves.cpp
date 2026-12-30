@@ -1,4 +1,5 @@
 #include "saves.h"
+#include "ap.h"
 #include "config.h"
 #include "firebomb.h"
 #include "gta1.h"
@@ -230,7 +231,7 @@ namespace saves
                 return L"";
             wchar_t name[48];
             swprintf_s(name, L"\\%08X_%d.sav", level, character);
-            return g_dir + name;
+            return g_dir + ap::SaveFolder() + name;   // an AP seed only sees its own saves
         }
 
         void Notice(text::Id id, bool error)
@@ -283,10 +284,12 @@ namespace saves
             return false;
         gta1::GameState state;
         const std::wstring path = SlotPath();
+        ap::ReleaseLocks();   // clear AP locks during saving. the next frame locks everything again
         if (path.empty() || !gta1::CaptureGameState(state))
             return false;
         state.firebombs = static_cast<int16_t>(firebomb::Ammo());
         CreateDirectoryW(g_dir.c_str(), nullptr);
+        CreateDirectoryW(path.substr(0, path.rfind(L'\\')).c_str(), nullptr);
         const std::vector<uint8_t> data = Serialize(state);
         const bool ok = WriteAll(path, data);
         LOG("%s: %ls (%u Byte, %d Punkte) %s", autosave ? "Autosave" : "Spielstand gespeichert", path.c_str(),
@@ -310,6 +313,8 @@ namespace saves
         Header h;
         if (!Parse(data, state, h))
             return "Datei beschädigt oder alte Version";
+        ap::ReleaseLocks();   // the loaded state has no AP locks, so forget the current ones
+        // the next frame locks everything again
         const char* error = gta1::RestoreGameState(state);
         if (!error && state.firebombs >= 0)
             firebomb::SetAmmo(state.firebombs);

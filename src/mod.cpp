@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <string>
 
+#include "ap.h"
 #include "briefings.h"
 #include "camera.h"
 #include "config.h"
@@ -181,6 +182,7 @@ namespace
         firebomb::Tick();
         heli::Tick();
         missiontimers::Tick();
+        ap::Tick();
     }
 
     // Aus dem Missionsskript: Ansagen für die Briefings, geschaffte Missionen für das Autosave
@@ -193,6 +195,15 @@ namespace
             break;
         case gta1::ScriptEvent::MissionEnd:
             saves::OnMissionEnd();
+            break;
+        case gta1::ScriptEvent::MissionLine:
+            ap::MissionPassed(value);
+            break;
+        case gta1::ScriptEvent::LevelEnd:
+            ap::LevelEnded();
+            break;
+        case gta1::ScriptEvent::FrenzyPassed:
+            ap::FrenzyPassed(value);
             break;
         }
     }
@@ -298,6 +309,7 @@ void ModInit(HMODULE self)
 
         gta1::SetHudCallback(&OnHudDrawn);
         gta1::SetPreRenderCallback(&OnPreRender);
+        gta1::SetMenuPausedCallback(&overlay::MenuPausesGame);
         gta1::SetBeforeHudCallback(&tiltcam::Warp);
         if (!gta1::SetCameraOverride(&tiltcam::BeginFrame))
             LOG("Kippkamera: Spielcode passt nicht");
@@ -334,7 +346,9 @@ void ModInit(HMODULE self)
         // Während der Level für das Laden neu startet, bewegt sich die Figur nicht (das Bild ist verdeckt)
         gta1::SetInputFilter([](uint32_t packet) -> uint32_t {
             packet = controls::ProcessPacket(packet);
-            return saves::Reloading() ? 0 : packet;
+            if (packet & 0x400000)   // enter/exit car, set once per press (0x436AD4)
+                ap::EnterCarPressed();
+            return saves::Reloading() || overlay::ConsoleOpen() ? 0 : packet;
         });
         if (g_cfg.cameraSteady)
             LOG("Ruhigere Kamera: %s", gta1::EnableSteadyCamera() ? "aktiv" : "Spielcode passt nicht");
@@ -351,4 +365,8 @@ void ModInit(HMODULE self)
     }
 
     overlay::Init(SiblingPath(self, L"").c_str());
+    ap::Init(SiblingPath(self, L"").c_str());
+    gta1::SetLevelGate(&ap::LevelGate);
+    gta1::SetMissionGate(&ap::MissionGate);
+    gta1::SetStartLock(&ap::StartLocked);
 }
