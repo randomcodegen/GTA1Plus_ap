@@ -1,5 +1,6 @@
 #include "options.h"
 #include "config.h"
+#include "filter.h"
 #include "gta1.h"
 #include "hudscale.h"
 #include "log.h"
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cwchar>
+#include <string>
 #include <vector>
 
 namespace options
@@ -27,7 +29,6 @@ namespace options
             bool (*available)();            // nullptr = immer; sonst nur anbieten, wenn die Spielversion es kann
         };
 
-        const wchar_t* const kLanguages[] = { L"auto", L"de", L"en", L"fr", L"it" };
         // 0 = screen refresh rate, 23 = the game's vanila 23.3 steps (no in-between frames), then common refresh rates.
         // 70 and 140 are whole multiples of the steps: the same number of frames each step, evenly spaced.
         const int kFpsSteps[] = { 0, 23, 30, 60, 70, 75, 90, 100, 120, 140, 144, 165, 180, 240, 360 };
@@ -44,11 +45,18 @@ namespace options
             { Type::Int, text::OptMinimapZoom, &g_cfg.minimapZoom, false, 50, 200, 25 },
             { Type::Bool, text::OptGps, &g_cfg.gps },
             { Type::Bool, text::OptGpsArrow, &g_cfg.gpsArrow },
+            { Type::Bool, text::OptMissionArrow, &g_cfg.missionArrow },
+            { Type::Bool, text::OptRedArrow, &g_cfg.redArrow },
+            { Type::Bool, text::OptCoverArrow, &g_cfg.coverArrow },
             { Type::Bool, text::OptWaypoints, &g_cfg.waypoints },
             { Type::Bool, text::OptHearts, &g_cfg.hearts },
             { Type::HudScale, text::OptHudScale, &g_cfg.hudScale, false, 0, 4, 1, {}, &hudscale::Available },
             { Type::Bool, text::OptPois, &g_cfg.pois },
             { Type::Choice, text::OptMissions, &g_cfg.missions, false, 0, 2, 1, { text::OptOff, text::MissionsMain, text::MissionsAll } },
+            { Type::Choice, text::OptLowColor, &g_cfg.lowColor, false, 0, 3, 1,
+              { text::OptOff, text::LowColorOn, text::LowColorCoarse, text::LowColorVeryCoarse } },
+            { Type::Choice, text::OptSmooth, &g_cfg.smoothTextures, false, 0, 2, 1,
+              { text::OptOff, text::OptOn, text::AssistStrong }, &filter::Available },
             { Type::Choice, text::OptMapStyle, &g_cfg.mapStyle, false, 0, 1, 1, { text::StyleTextured, text::StyleSchematic } },
             { Type::Bool, text::OptPauseGame, &g_cfg.pauseGame },
             { Type::Bool, text::OptHint, &g_cfg.hint },
@@ -57,7 +65,9 @@ namespace options
             { Type::Bool, text::OptTwinStick, &g_cfg.twinStick },
             { Type::Bool, text::OptAlwaysAim, &g_cfg.alwaysAim },
             { Type::Bool, text::OptWalkToCrosshair, &g_cfg.walkToCrosshair },
+            { Type::Bool, text::OptShowCrosshair, &g_cfg.showCrosshair },
             { Type::Bool, text::OptWasdDriving, &g_cfg.wasdDriving },
+            { Type::Bool, text::OptTankTurret, &g_cfg.tankTurret, false, 0, 0, 0, {}, &gta1::TurretAvailable },
             { Type::Bool, text::OptController, &g_cfg.controller },
             { Type::Int, text::OptRumble, &g_cfg.vibration, false, 0, 100, 10 },
 
@@ -87,6 +97,8 @@ namespace options
             { Type::Choice, text::OptSteerAssist, &g_cfg.steerAssist, false, 0, 3, 1,
               { text::OptOff, text::AssistGentle, text::AssistMedium, text::AssistStrong } },
             { Type::Bool, text::OptDriveBy, &g_cfg.driveBy, false, 0, 0, 0, {}, &gta1::DriveByAvailable },
+            { Type::Choice, text::OptWantedDecay, &g_cfg.wantedDecay, false, 0, 2, 1,
+              { text::OptOff, text::WantedOne, text::WantedAll }, &gta1::WantedAvailable },
             { Type::Seconds, text::OptExtraMissionTime, &g_cfg.extraMissionTime, false, 0, 300, 15 },
             { Type::Bool, text::OptQuickRetry, &g_cfg.quickRetry, true },
             { Type::Bool, text::OptKeepMultiplier, &g_cfg.keepMultiplier, true },
@@ -122,10 +134,21 @@ namespace options
             return i >= 0 && i < (int)list.size() ? list[i] : nullptr;
         }
 
-        int LanguageIndex()
+        // "auto", die Sprachen der Sprachdatei und eine in der INI eingetragene, die es dort nicht gibt
+        std::vector<std::wstring> LanguageChoices()
         {
-            for (int i = 0; i < 5; ++i)
-                if (_wcsicmp(g_cfg.language, kLanguages[i]) == 0)
+            std::vector<std::wstring> list{ L"auto" };
+            list.insert(list.end(), text::Languages().begin(), text::Languages().end());
+            if (std::none_of(list.begin(), list.end(), [](const std::wstring& l) { return _wcsicmp(l.c_str(), g_cfg.language) == 0; }) &&
+                g_cfg.language[0])
+                list.push_back(g_cfg.language);
+            return list;
+        }
+
+        int LanguageIndex(const std::vector<std::wstring>& list)
+        {
+            for (int i = 0; i < (int)list.size(); ++i)
+                if (_wcsicmp(g_cfg.language, list[i].c_str()) == 0)
                     return i;
             return 0;
         }
@@ -168,8 +191,8 @@ namespace options
             return buf;
         case Type::Language:
         {
-            const int k = LanguageIndex();
-            return k == 0 ? text::Get(text::LanguageAuto) : kLanguages[k];
+            const int k = LanguageIndex(LanguageChoices());
+            return k == 0 ? text::Get(text::LanguageAuto) : g_cfg.language;
         }
         case Type::HudScale:
             if (*static_cast<int*>(o.value) == 0)
@@ -230,8 +253,10 @@ namespace options
         }
         case Type::Language:
         {
-            const int k = (LanguageIndex() + dir + 5) % 5;
-            wcscpy_s(g_cfg.language, kLanguages[k]);
+            const std::vector<std::wstring> list = LanguageChoices();
+            const int n = (int)list.size();
+            const int k = ((LanguageIndex(list) + dir) % n + n) % n;
+            wcscpy_s(g_cfg.language, list[k].c_str());
             break;
         }
         default:

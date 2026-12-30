@@ -8,6 +8,7 @@
 #include "config.h"
 #include "controls.h"
 #include "ddhook.h"
+#include "filter.h"
 #include "fire.h"
 #include "firebomb.h"
 #include "heli.h"
@@ -15,12 +16,14 @@
 #include "hooks.h"
 #include "hudscale.h"
 #include "log.h"
+#include "lowcolor.h"
 #include "missiontimers.h"
 #include "overlay.h"
 #include "rumble.h"
 #include "saves.h"
 #include "text.h"
 #include "tiltcam.h"
+#include "wanted.h"
 
 namespace
 {
@@ -72,8 +75,17 @@ namespace
         return got;
     }
 
+    // Das Weltbild ist fertig, das HUD des Spiels fehlt noch
+    void OnWorldDrawn()
+    {
+        filter::Smooth();
+        tiltcam::Warp();
+        filter::Pixelate();
+    }
+
     void OnHudDrawn()
     {
+        filter::Reduce();
         ddhook::NoteGameThread();
         ddhook::EnsureFlipHook(gta1::PrimarySurface(), gta1::PageCount());
     }
@@ -129,19 +141,18 @@ namespace
             gta1::ShowPickupMessage(text::Get(text::FirebombPickup));
             LOG("Debug: Brandbomben: %d", firebomb::Ammo());
         }
-        // <asi>.heli: den gestrichenen Hubschrauber (Modell 88) neben die Spielfigur stellen
+        // <asi>.heli: den gestrichenen Hubschrauber (Modell 88) oder ein anderes Fahrzeug neben die Spielfigur stellen
         if (GetFileAttributesW(g_heliRequest.c_str()) != INVALID_FILE_ATTRIBUTES)
         {
-            int angle = 0;   // Inhalt der Datei: Winkel (0 = Süden, 256 = Osten)
+            int angle = 0, model = 88;   // Inhalt der Datei: Winkel (0 = Süden, 256 = Osten) und Modell
             FILE* f = nullptr;
             if (!_wfopen_s(&f, g_heliRequest.c_str(), L"r") && f)
             {
-                if (fscanf_s(f, "%d", &angle) != 1)
-                    angle = 0;
+                fscanf_s(f, "%d %d", &angle, &model);
                 fclose(f);
             }
             DeleteFileW(g_heliRequest.c_str());
-            LOG("Debug: Hubschrauber: Fahrzeug %d (Winkel %d)", gta1::SpawnCar(88, angle), angle);
+            LOG("Debug: Modell %d: Fahrzeug %d (Winkel %d)", model, gta1::SpawnCar(model, angle), angle);
         }
         // <asi>.driveby: Schuss aus einer Kopie der Figur wie beim Drive-by
         if (GetFileAttributesW(g_driveByRequest.c_str()) != INVALID_FILE_ATTRIBUTES)
@@ -183,6 +194,8 @@ namespace
         heli::Tick();
         missiontimers::Tick();
         ap::Tick();
+        wanted::Tick();
+        gta1::SetArrowsShown(g_cfg.missionArrow, g_cfg.redArrow, g_cfg.coverArrow);
     }
 
     // Aus dem Missionsskript: Ansagen für die Briefings, geschaffte Missionen für das Autosave
@@ -310,7 +323,8 @@ void ModInit(HMODULE self)
         gta1::SetHudCallback(&OnHudDrawn);
         gta1::SetPreRenderCallback(&OnPreRender);
         gta1::SetMenuPausedCallback(&overlay::MenuPausesGame);
-        gta1::SetBeforeHudCallback(&tiltcam::Warp);
+        gta1::SetBeforeHudCallback(&OnWorldDrawn);
+        gta1::SetStyleChooser(&lowcolor::StyleToLoad);
         if (!gta1::SetCameraOverride(&tiltcam::BeginFrame))
             LOG("Kippkamera: Spielcode passt nicht");
         if (!gta1::SetViewOptions(g_cfg.trafficRange / 100.0f, g_cfg.vehicleView / 100.0f, g_cfg.footView / 100.0f))

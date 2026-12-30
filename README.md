@@ -23,6 +23,16 @@ Extract `GTA1Plus.zip` from the [latest release](https://github.com/randomcodege
 
 **Uninstall**: delete `dsound.dll` and the GTA1Plus files in `scripts`. Saves are in `scripts\GTA1Plus_saves`.
 
+### Linux / Steam Deck
+
+1. Wine ignores DLLs next to the game by default. Add this to the launch options in Steam:
+
+   ```
+   WINEDLLOVERRIDES="dsound,ddraw,winmm=n,b" %command%
+   ```
+
+2. "Error 257.426 Please run 'Settings' first": run `Settings.exe` once in the same Wine prefix and close it with *OK*. In Steam, set the shortcut's *Target* to `Settings.exe` for one start, then change it back.
+
 ## Features
 
 **Menu and map**
@@ -33,6 +43,7 @@ Extract `GTA1Plus.zip` from the [latest release](https://github.com/randomcodege
 - Missions on the map (off by default): phones, job cars, kill frenzies.
 - Briefings: reread the last phone and pager messages.
 - Progress page: score vs. target, missions, secrets, lives, multiplier.
+- The game's own arrows and the crosshair can be hidden.
 
 **Saves**
 - One save per level and character, on foot, between missions.
@@ -52,6 +63,8 @@ Extract `GTA1Plus.zip` from the [latest release](https://github.com/randomcodege
 - Camera distance on foot and in vehicles, 50 to 450 %.
 - Ground coirrectly drawn under bridges.
 - Larger traffic range (optional): cars appear further off screen.
+- 256-colour graphics of the DOS version (optional, off).
+- Smooth textures like GTA2 (optional, off). Needs 32-bit colour.
 - Tilted camera like *GTA Chinatown Wars* (prototype, off). Needs 32-bit colour.
 
 **Gameplay**
@@ -61,6 +74,8 @@ Extract `GTA1Plus.zip` from the [latest release](https://github.com/randomcodege
 - Drive through trees, lamp posts and sign posts, like GTA2.
 - Steering aid like GTA2: car straightens along the street. Gentle, medium, strong or off.
 - Drive-by like *London 1961* (optional, off).
+- Wanted level wears off like GTA2 (optional, off).
+- Tank turret follows the crosshair (optional, off).
 - Extra time for timed missions (optional).
 - Quick retry after a failed mission.
 - Keep multiplier when busted.
@@ -97,7 +112,7 @@ The game's own key settings keep working.
 
 ## Settings
 
-Pause menu → "GTA1Plus options", saved to `scripts\GTA1Plus.ini` (all options and keys, explained in the file). Settings with * need a restart. Texts: `scripts\GTA1Plus_lang.ini` (English, German, French, Italian).
+Pause menu → "GTA1Plus options", saved to `scripts\GTA1Plus.ini` (all options and keys, explained in the file). Settings with * need a restart. Texts: `scripts\GTA1Plus_lang.ini` (English, German, French, Italian). A new section there, e.g. `[es]`, adds a language.
 
 ## Archipelago Support
 
@@ -131,7 +146,7 @@ Open `GTA1Plus.sln` and build **Release | x86**:
 - `GTA1Plus.burn` / `.douse`: set player on fire / put it out
 - `GTA1Plus.rumble`: full vibration for one second
 - `GTA1Plus.firebomb`: ten firebombs
-- `GTA1Plus.heli`: helicopter two blocks east (number in file = angle)
+- `GTA1Plus.heli`: helicopter two blocks east (numbers in file = angle and another car model)
 
 `ShowInfo=1` in the INI shows debug info.
 
